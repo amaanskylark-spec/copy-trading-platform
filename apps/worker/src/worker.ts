@@ -64,6 +64,10 @@ async function main() {
 
   const watcher = new MasterWatcher(deps);
   let stopping = false;
+  let wake: () => void = () => undefined;
+  const stopped = new Promise<void>((r) => (wake = r));
+  /** Sleep that ends early when shutdown starts. */
+  const nap = (ms: number) => Promise.race([sleep(ms), stopped]);
   const loops: Promise<void>[] = [];
   const stats = { events: 0, tasks: 0, reconciled: 0, errors: 0 };
 
@@ -79,10 +83,10 @@ async function main() {
             const msg = (e as Error).message;
             // Database outages are survivable: log and keep looping; state is in Postgres.
             log.error(`${name} loop error`, { err: msg });
-            await sleep(Math.min(5000, intervalMs * 10));
+            await nap(Math.min(5000, intervalMs * 10));
           }
           const wait = intervalMs - (Date.now() - t0);
-          if (wait > 0) await sleep(wait);
+          if (wait > 0) await nap(wait);
         }
       })(),
     );
@@ -115,6 +119,7 @@ async function main() {
   const shutdown = async (sig: string) => {
     if (stopping) return;
     stopping = true;
+    wake();
     log.info(`received ${sig}; draining loops (in-flight broker calls finish, leases protect the rest)`);
     watcher.close();
     await Promise.race([Promise.all(loops), sleep(15_000)]);

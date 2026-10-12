@@ -35,9 +35,24 @@ export interface EffectiveQuantityRule {
   source: RuleSource;
 }
 
+/**
+ * Effective mode of an override. An explicit mode wins; otherwise a lone multiplier implies
+ * MULTIPLIER and a lone fixed quantity implies FIXED (both set without a mode = ambiguous → ignored).
+ */
+function modeOf(s?: QuantitySettings | null): QuantityMode | null {
+  if (!s) return null;
+  if (s.quantityMode) return s.quantityMode;
+  const hasMult = s.multiplier != null && s.multiplier > 0;
+  const hasFixed = s.fixedQuantity != null && s.fixedQuantity > 0;
+  if (hasMult && !hasFixed) return 'MULTIPLIER';
+  if (hasFixed && !hasMult) return 'FIXED';
+  return null;
+}
+
 function hasRule(s?: QuantitySettings | null): s is QuantitySettings {
-  if (!s || !s.quantityMode) return false;
-  if (s.quantityMode === 'FIXED') return s.fixedQuantity != null && s.fixedQuantity > 0;
+  const mode = modeOf(s);
+  if (!s || !mode) return false;
+  if (mode === 'FIXED') return s.fixedQuantity != null && s.fixedQuantity > 0;
   return s.multiplier != null && s.multiplier > 0;
 }
 
@@ -53,7 +68,7 @@ export function resolveQuantityRule(
   ];
   for (const [source, s] of chain) {
     if (hasRule(s)) {
-      return s.quantityMode === 'FIXED'
+      return modeOf(s) === 'FIXED'
         ? { mode: 'FIXED', multiplier: null, fixedLots: s.fixedQuantity!, source }
         : { mode: 'MULTIPLIER', multiplier: s.multiplier!, fixedLots: null, source };
     }

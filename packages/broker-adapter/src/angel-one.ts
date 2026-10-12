@@ -196,7 +196,9 @@ export class AngelOneAdapter implements BrokerAdapter {
     if (!ok) {
       const ec = data.errorcode ?? '';
       if (AUTH_CODES.has(ec)) throw new BrokerError('AUTH', data.message ?? 'Session invalid', { code: ec });
-      // An explicit status=false envelope with an error code is a definitive refusal.
+      // An explicit status=false envelope WITH an error code is a definitive refusal. Without an
+      // error code we cannot be sure for order mutations, so those are reconciled (UNKNOWN).
+      if (!ec && mutating) throw new BrokerError('UNKNOWN', data.message ?? 'status=false without error code');
       throw new BrokerError('REJECTED', data.message ?? 'Broker rejected request', { code: ec });
     }
     return data.data as T;

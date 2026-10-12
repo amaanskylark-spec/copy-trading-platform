@@ -8,12 +8,36 @@ importers:
 
   .:
     devDependencies:
+      '@ct/broker-adapter':
+        specifier: workspace:*
+        version: link:packages/broker-adapter
+      '@ct/database':
+        specifier: workspace:*
+        version: link:packages/database
+      '@ct/engine':
+        specifier: workspace:*
+        version: link:packages/engine
+      '@ct/shared':
+        specifier: workspace:*
+        version: link:packages/shared
       '@types/node':
         specifier: ^20.14.0
         version: 20.19.43
+      '@types/pg':
+        specifier: ^8.11.10
+        version: 8.23.1
+      '@types/supertest':
+        specifier: ^6.0.2
+        version: 6.0.3
       dotenv:
         specifier: ^16.4.5
         version: 16.6.1
+      pg:
+        specifier: ^8.13.1
+        version: 8.23.1
+      supertest:
+        specifier: ^7.0.0
+        version: 7.3.1
       tsx:
         specifier: ^4.19.2
         version: 4.23.15

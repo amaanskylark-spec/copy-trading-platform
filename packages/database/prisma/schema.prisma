@@ -1,0 +1,673 @@
+// Copy Trading Platform — PostgreSQL schema (Prisma)
+//
+// Design notes
+// - Every table that a user can see is scoped by user_id (directly or via its parent).
+// - Broker credentials and session tokens are stored ONLY as AES-256-GCM ciphertext.
+// - copy_events and copy_tasks are the durable queue (no Redis in V1). Workers claim
+//   tasks with SELECT ... FOR UPDATE SKIP LOCKED and a time-bounded lease.
+// - Uniqueness constraints are the last line of defence against duplicate execution:
+//     copy_events  UNIQUE (configuration_id, source_event_key)
+//     copy_tasks   UNIQUE (event_id, child_account_id)
+//     copy_tasks   UNIQUE (order_tag)
+// - Groups and accounts are soft-deleted so that historical orders/tasks keep valid references.
+
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "debian-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ───────────────────────────── Enums ─────────────────────────────
+
+enum UserRole {
+  USER
+  ADMIN
+}
+
+enum Broker {
+  ANGEL_ONE
+  PAPER
+}
+
+enum AccountRole {
+  MASTER
+  CHILD
+}
+
+enum ConnectionStatus {
+  NOT_VERIFIED
+  CONNECTED
+  DISCONNECTED
+  EXPIRED
+  ERROR
+}
+
+enum QuantityMode {
+  FIXED
+  MULTIPLIER
+}
+
+enum TradingMode {
+  AUTOMATE
+  MANUAL
+}
+
+enum RecipientScope {
+  ALL_ENABLED
+  SELECTED
+}
+
+enum SelectionScope {
+  AUTOMATION
+  MANUAL
+}
+
+enum ExecutionMode {
+  PAPER
+  LIVE
+}
+
+enum CopyTrigger {
+  ON_MASTER_ACCEPTED
+  ON_MASTER_FILLED
+}
+
+enum MarketOrderPolicy {
+  BLOCK
+  CONVERT_TO_LIMIT
+}
+
+enum CopyEventType {
+  NEW
+  MODIFY
+  CANCEL
+}
+
+enum CopyEventStatus {
+  RECEIVED
+  PROCESSING
+  PROCESSED
+  IGNORED
+  FAILED
+}
+
+enum TaskAction {
+  PLACE
+  MODIFY
+  CANCEL
+}
+
+enum TaskStatus {
+  RECEIVED
+  VALIDATED
+  QUEUED
+  SUBMITTING
+  ACKNOWLEDGED
+  PARTIALLY_FILLED
+  FILLED
+  REJECTED
+  CANCELLED
+  EXPIRED
+  FAILED
+  UNKNOWN
+  BLOCKED
+}
+
+enum OrderSide {
+  BUY
+  SELL
+}
+
+enum OrderStatus {
+  PENDING
+  OPEN
+  TRIGGER_PENDING
+  PARTIALLY_FILLED
+  FILLED
+  CANCELLED
+  REJECTED
+  EXPIRED
+  UNKNOWN
+}
+
+enum AlertSeverity {
+  INFO
+  WARNING
+  CRITICAL
+}
+
+// ───────────────────────────── Identity ─────────────────────────────
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  displayName  String?  @map("display_name")
+  role         UserRole @default(USER)
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  refreshTokens      RefreshToken[]
+  brokerAccounts     BrokerAccount[]
+  groups             CopyGroup[]
+  configurations     CopyConfiguration[]
+  auditLogs          AuditLog[]
+  tradingControl     TradingControl?
+  alerts             Alert[]
+  copyEvents         CopyEvent[]
+
+  @@map("users")
+}
+
+model RefreshToken {
+  id         String    @id @default(uuid()) @db.Uuid
+  userId     String    @map("user_id") @db.Uuid
+  tokenHash  String    @unique @map("token_hash")
+  familyId   String    @map("family_id") @db.Uuid
+  expiresAt  DateTime  @map("expires_at")
+  revokedAt  DateTime? @map("revoked_at")
+  replacedBy String?   @map("replaced_by") @db.Uuid
+  userAgent  String?   @map("user_agent")
+  ip         String?
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([familyId])
+  @@map("refresh_tokens")
+}
+
+// ───────────────────────────── Broker accounts ─────────────────────────────
+
+model BrokerAccount {
+  id                   String           @id @default(uuid()) @db.Uuid
+  userId               String           @map("user_id") @db.Uuid
+  broker               Broker
+  accountRole          AccountRole      @map("account_role")
+  clientCode           String           @map("client_code")
+  displayName          String           @map("display_name")
+  /// AES-256-GCM ciphertext (base64 envelope) of the broker credential JSON. Never plaintext.
+  encryptedCredentials String?          @map("encrypted_credentials")
+  connectionStatus     ConnectionStatus @default(NOT_VERIFIED) @map("connection_status")
+  connectionMessage    String?          @map("connection_message")
+  /// Per-account kill: when false the account never receives copies.
+  copyEnabled          Boolean          @default(true) @map("copy_enabled")
+  /// Must be true for the account to be included by an "All enabled accounts" automation scope.
+  automationEligible   Boolean          @default(false) @map("automation_eligible")
+  /// Risk / admin block. Blocked accounts never receive copies.
+  blocked              Boolean          @default(false)
+  blockedReason        String?          @map("blocked_reason")
+  // Explicit per-account overrides (highest precedence in quantity resolution).
+  quantityModeOverride QuantityMode?    @map("quantity_mode_override")
+  multiplierOverride   Decimal?         @map("multiplier_override") @db.Decimal(10, 4)
+  fixedQuantityOverride Int?            @map("fixed_quantity_override")
+  maxOrderQuantity     Int?             @map("max_order_quantity")
+  maxOpenExposure      Decimal?         @map("max_open_exposure") @db.Decimal(18, 2)
+  maxDailyLoss         Decimal?         @map("max_daily_loss") @db.Decimal(18, 2)
+  lastSuccessfulSyncAt DateTime?        @map("last_successful_sync_at")
+  deletedAt            DateTime?        @map("deleted_at")
+  createdAt            DateTime         @default(now()) @map("created_at")
+  updatedAt            DateTime         @updatedAt @map("updated_at")
+
+  user               User                        @relation(fields: [userId], references: [id], onDelete: Restrict)
+  session            BrokerSession?
+  memberships        CopyGroupMember[]
+  masterOfGroups     CopyGroup[]                 @relation("GroupMaster")
+  masterOfConfigs    CopyConfiguration[]         @relation("ConfigMaster")
+  configSelections   CopyConfigurationAccount[]
+  tasks              CopyTask[]
+  orders             Order[]
+  riskSnapshots      DailyRiskSnapshot[]
+  masterOrderUpdates MasterOrderUpdate[]
+
+  @@unique([userId, broker, clientCode])
+  @@index([userId, accountRole])
+  @@map("broker_accounts")
+}
+
+model BrokerSession {
+  id              String    @id @default(uuid()) @db.Uuid
+  accountId       String    @unique @map("account_id") @db.Uuid
+  /// AES-256-GCM ciphertext of { jwtToken, refreshToken, feedToken }.
+  encryptedTokens String    @map("encrypted_tokens")
+  expiresAt       DateTime  @map("expires_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  account BrokerAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@map("broker_sessions")
+}
+
+// ───────────────────────────── Groups ─────────────────────────────
+
+model CopyGroup {
+  id                   String       @id @default(uuid()) @db.Uuid
+  userId               String       @map("user_id") @db.Uuid
+  name                 String
+  description          String?
+  masterAccountId      String?      @map("master_account_id") @db.Uuid
+  enabled              Boolean      @default(true)
+  defaultQuantityMode  QuantityMode @default(MULTIPLIER) @map("default_quantity_mode")
+  defaultMultiplier    Decimal      @default(1) @map("default_multiplier") @db.Decimal(10, 4)
+  defaultFixedQuantity Int?         @map("default_fixed_quantity")
+  maxOrderQuantity     Int?         @map("max_order_quantity")
+  maxOpenExposure      Decimal?     @map("max_open_exposure") @db.Decimal(18, 2)
+  /// Empty array = all exchanges allowed.
+  allowedExchanges     String[]     @default([]) @map("allowed_exchanges")
+  /// Empty array = all product types allowed.
+  allowedProductTypes  String[]     @default([]) @map("allowed_product_types")
+  /// Lower number = higher priority when an account is reached through several groups.
+  priority             Int          @default(100)
+  deletedAt            DateTime?    @map("deleted_at")
+  createdAt            DateTime     @default(now()) @map("created_at")
+  updatedAt            DateTime     @updatedAt @map("updated_at")
+
+  user            User                      @relation(fields: [userId], references: [id], onDelete: Restrict)
+  masterAccount   BrokerAccount?            @relation("GroupMaster", fields: [masterAccountId], references: [id], onDelete: SetNull)
+  members         CopyGroupMember[]
+  configurations  CopyConfigurationGroup[]
+  riskSettings    RiskSetting[]
+
+  @@index([userId])
+  @@map("copy_groups")
+}
+
+model CopyGroupMember {
+  id                    String        @id @default(uuid()) @db.Uuid
+  groupId               String        @map("group_id") @db.Uuid
+  childAccountId        String        @map("child_account_id") @db.Uuid
+  enabled               Boolean       @default(true)
+  quantityModeOverride  QuantityMode? @map("quantity_mode_override")
+  multiplierOverride    Decimal?      @map("multiplier_override") @db.Decimal(10, 4)
+  fixedQuantityOverride Int?          @map("fixed_quantity_override")
+  maxQuantityOverride   Int?          @map("max_quantity_override")
+  createdAt             DateTime      @default(now()) @map("created_at")
+  updatedAt             DateTime      @updatedAt @map("updated_at")
+
+  group        CopyGroup     @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  childAccount BrokerAccount @relation(fields: [childAccountId], references: [id], onDelete: Restrict)
+
+  @@unique([groupId, childAccountId])
+  @@index([childAccountId])
+  @@map("copy_group_members")
+}
+
+// ───────────────────────────── Copy configurations ─────────────────────────────
+
+model CopyConfiguration {
+  id                  String            @id @default(uuid()) @db.Uuid
+  userId              String            @map("user_id") @db.Uuid
+  name                String
+  tradingMode         TradingMode       @default(MANUAL) @map("trading_mode")
+  masterAccountId     String            @map("master_account_id") @db.Uuid
+  /// Server-side "accepting new copies" flag. A frontend toggle never controls trading by itself.
+  enabled             Boolean           @default(false)
+  recipientScope      RecipientScope    @default(SELECTED) @map("recipient_scope")
+  executionMode       ExecutionMode     @default(PAPER) @map("execution_mode")
+  copyTrigger         CopyTrigger       @default(ON_MASTER_ACCEPTED) @map("copy_trigger")
+  marketOrderPolicy   MarketOrderPolicy @default(CONVERT_TO_LIMIT) @map("market_order_policy")
+  /// Used when converting MARKET → LIMIT. Percentage away from reference price.
+  limitPriceBufferPct Decimal           @default(0.5) @map("limit_price_buffer_pct") @db.Decimal(6, 3)
+  copyModifications   Boolean           @default(true) @map("copy_modifications")
+  copyCancellations   Boolean           @default(true) @map("copy_cancellations")
+  /// If false (default), LIVE configurations are paused on worker restart and need explicit re-activation.
+  autoResumeOnRestart Boolean           @default(false) @map("auto_resume_on_restart")
+  /// Monotonic version. Incremented on every change; recorded on every accepted event.
+  version             Int               @default(1)
+  activatedAt         DateTime?         @map("activated_at")
+  activatedBy         String?           @map("activated_by") @db.Uuid
+  pausedAt            DateTime?         @map("paused_at")
+  pausedReason        String?           @map("paused_reason")
+  deletedAt           DateTime?         @map("deleted_at")
+  createdAt           DateTime          @default(now()) @map("created_at")
+  updatedAt           DateTime          @updatedAt @map("updated_at")
+
+  user           User                       @relation(fields: [userId], references: [id], onDelete: Restrict)
+  masterAccount  BrokerAccount              @relation("ConfigMaster", fields: [masterAccountId], references: [id], onDelete: Restrict)
+  groups         CopyConfigurationGroup[]
+  accounts       CopyConfigurationAccount[]
+  events         CopyEvent[]
+  riskSettings   RiskSetting[]
+
+  @@index([userId])
+  @@index([masterAccountId])
+  @@map("copy_configurations")
+}
+
+model CopyConfigurationGroup {
+  id              String         @id @default(uuid()) @db.Uuid
+  configurationId String         @map("configuration_id") @db.Uuid
+  groupId         String         @map("group_id") @db.Uuid
+  /// AUTOMATION = groups assigned to the automation scope, MANUAL = groups picked in manual selection.
+  scope           SelectionScope
+  createdAt       DateTime       @default(now()) @map("created_at")
+
+  configuration CopyConfiguration @relation(fields: [configurationId], references: [id], onDelete: Cascade)
+  group         CopyGroup         @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  @@unique([configurationId, groupId, scope])
+  @@map("copy_configuration_groups")
+}
+
+model CopyConfigurationAccount {
+  id              String         @id @default(uuid()) @db.Uuid
+  configurationId String         @map("configuration_id") @db.Uuid
+  childAccountId  String         @map("child_account_id") @db.Uuid
+  scope           SelectionScope
+  selected        Boolean        @default(true)
+  createdAt       DateTime       @default(now()) @map("created_at")
+
+  configuration CopyConfiguration @relation(fields: [configurationId], references: [id], onDelete: Cascade)
+  childAccount  BrokerAccount     @relation(fields: [childAccountId], references: [id], onDelete: Restrict)
+
+  @@unique([configurationId, childAccountId, scope])
+  @@map("copy_configuration_accounts")
+}
+
+// ───────────────────────────── Ingestion & durable processing ─────────────────────────────
+
+/// Raw, normalized master-order observations (from order-update stream, postback or order-book polling).
+model MasterOrderUpdate {
+  id              String    @id @default(uuid()) @db.Uuid
+  accountId       String    @map("account_id") @db.Uuid
+  brokerOrderId   String    @map("broker_order_id")
+  /// Hash of the normalized order state — the same state observed twice dedups here.
+  stateHash       String    @map("state_hash")
+  source          String
+  normalized      Json
+  rawPayload      Json?     @map("raw_payload")
+  receivedAt      DateTime  @default(now()) @map("received_at")
+  processedAt     DateTime? @map("processed_at")
+
+  account BrokerAccount @relation(fields: [accountId], references: [id], onDelete: Restrict)
+
+  @@unique([accountId, brokerOrderId, stateHash])
+  @@index([processedAt])
+  @@map("master_order_updates")
+}
+
+model CopyEvent {
+  id                   String          @id @default(uuid()) @db.Uuid
+  userId               String          @map("user_id") @db.Uuid
+  configurationId      String          @map("configuration_id") @db.Uuid
+  masterAccountId      String          @map("master_account_id") @db.Uuid
+  /// Broker order id of the master order.
+  sourceOrderKey       String          @map("source_order_key")
+  /// Deterministic identity: "<orderId>:<type>:<discriminator>". Never a bare timestamp.
+  sourceEventKey       String          @map("source_event_key")
+  eventType            CopyEventType   @map("event_type")
+  payload              Json
+  status               CopyEventStatus @default(RECEIVED)
+  decision             String?
+  /// Configuration state under which the event was accepted (immutable once set).
+  configVersion        Int?            @map("config_version")
+  tradingModeAtAccept  TradingMode?    @map("trading_mode_at_accept")
+  executionModeAtAccept ExecutionMode? @map("execution_mode_at_accept")
+  /// Full resolved recipient list incl. exclusions & reasons (immutable snapshot).
+  recipientSnapshot    Json?           @map("recipient_snapshot")
+  attemptCount         Int             @default(0) @map("attempt_count")
+  leaseOwner           String?         @map("lease_owner")
+  leaseUntil           DateTime?       @map("lease_until")
+  receivedAt           DateTime        @default(now()) @map("received_at")
+  processedAt          DateTime?       @map("processed_at")
+
+  user          User              @relation(fields: [userId], references: [id], onDelete: Restrict)
+  configuration CopyConfiguration @relation(fields: [configurationId], references: [id], onDelete: Restrict)
+  tasks         CopyTask[]
+
+  @@unique([configurationId, sourceEventKey])
+  @@index([status, receivedAt])
+  @@index([userId, receivedAt])
+  @@index([sourceOrderKey])
+  @@map("copy_events")
+}
+
+model CopyTask {
+  id                String      @id @default(uuid()) @db.Uuid
+  eventId           String      @map("event_id") @db.Uuid
+  childAccountId    String      @map("child_account_id") @db.Uuid
+  action            TaskAction
+  status            TaskStatus  @default(RECEIVED)
+  /// Deterministic ≤20-char tag sent to the broker as ordertag; used to find orders after an UNKNOWN outcome.
+  orderTag          String      @unique @map("order_tag")
+  /// For MODIFY/CANCEL: the child order being acted upon.
+  targetOrderId     String?     @map("target_order_id") @db.Uuid
+  requestedQuantity Int         @map("requested_quantity")
+  acknowledgedQuantity Int      @default(0) @map("acknowledged_quantity")
+  filledQuantity    Int         @default(0) @map("filled_quantity")
+  rejectedQuantity  Int         @default(0) @map("rejected_quantity")
+  /// Recipient resolution snapshot for this account (rule source, groups, multiplier).
+  resolution        Json
+  /// The exact normalized order request (no secrets).
+  request           Json
+  brokerOrderId     String?     @map("broker_order_id")
+  attemptCount      Int         @default(0) @map("attempt_count")
+  leaseOwner        String?     @map("lease_owner")
+  leaseUntil        DateTime?   @map("lease_until")
+  nextAttemptAt     DateTime    @default(now()) @map("next_attempt_at")
+  submittedAt       DateTime?   @map("submitted_at")
+  acknowledgedAt    DateTime?   @map("acknowledged_at")
+  completedAt       DateTime?   @map("completed_at")
+  latencyMs         Int?        @map("latency_ms")
+  lastErrorCode     String?     @map("last_error_code")
+  lastErrorMessage  String?     @map("last_error_message")
+  createdAt         DateTime    @default(now()) @map("created_at")
+  updatedAt         DateTime    @updatedAt @map("updated_at")
+
+  event        CopyEvent          @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  childAccount BrokerAccount      @relation(fields: [childAccountId], references: [id], onDelete: Restrict)
+  transitions  TaskTransition[]
+  mapping      OrderMapping?
+
+  @@unique([eventId, childAccountId])
+  @@index([status, nextAttemptAt])
+  @@index([childAccountId, createdAt])
+  @@map("copy_tasks")
+}
+
+model TaskTransition {
+  id         String      @id @default(uuid()) @db.Uuid
+  taskId     String      @map("task_id") @db.Uuid
+  fromStatus TaskStatus? @map("from_status")
+  toStatus   TaskStatus  @map("to_status")
+  reason     String?
+  metadata   Json?
+  createdAt  DateTime    @default(now()) @map("created_at")
+
+  task CopyTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([taskId, createdAt])
+  @@map("task_transitions")
+}
+
+// ───────────────────────────── Orders ─────────────────────────────
+
+model Order {
+  id                String      @id @default(uuid()) @db.Uuid
+  accountId         String      @map("account_id") @db.Uuid
+  brokerOrderId     String      @map("broker_order_id")
+  isMaster          Boolean     @default(false) @map("is_master")
+  isPaper           Boolean     @default(false) @map("is_paper")
+  symbol            String
+  symbolToken       String?     @map("symbol_token")
+  exchange          String
+  side              OrderSide
+  orderType         String      @map("order_type")
+  productType       String?     @map("product_type")
+  variety           String?
+  price             Decimal?    @db.Decimal(18, 4)
+  triggerPrice      Decimal?    @map("trigger_price") @db.Decimal(18, 4)
+  requestedQuantity Int         @map("requested_quantity")
+  filledQuantity    Int         @default(0) @map("filled_quantity")
+  averageFillPrice  Decimal?    @map("average_fill_price") @db.Decimal(18, 4)
+  status            OrderStatus
+  orderTag          String?     @map("order_tag")
+  rejectionReason   String?     @map("rejection_reason")
+  brokerUpdatedAt   DateTime?   @map("broker_updated_at")
+  createdAt         DateTime    @default(now()) @map("created_at")
+  updatedAt         DateTime    @updatedAt @map("updated_at")
+
+  account       BrokerAccount        @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  statusHistory OrderStatusHistory[]
+  childMappings OrderMapping[]       @relation("ChildOrder")
+
+  @@unique([accountId, brokerOrderId])
+  @@index([accountId, createdAt])
+  @@index([orderTag])
+  @@map("orders")
+}
+
+model OrderStatusHistory {
+  id             String      @id @default(uuid()) @db.Uuid
+  orderId        String      @map("order_id") @db.Uuid
+  status         OrderStatus
+  filledQuantity Int         @map("filled_quantity")
+  source         String
+  note           String?
+  createdAt      DateTime    @default(now()) @map("created_at")
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId, createdAt])
+  @@map("order_status_history")
+}
+
+model OrderMapping {
+  id                   String   @id @default(uuid()) @db.Uuid
+  configurationId      String   @map("configuration_id") @db.Uuid
+  masterAccountId      String   @map("master_account_id") @db.Uuid
+  /// Broker order id of the master order.
+  masterOrderReference String   @map("master_order_reference")
+  childOrderId         String   @map("child_order_id") @db.Uuid
+  copyTaskId           String   @unique @map("copy_task_id") @db.Uuid
+  createdAt            DateTime @default(now()) @map("created_at")
+
+  childOrder Order    @relation("ChildOrder", fields: [childOrderId], references: [id], onDelete: Restrict)
+  copyTask   CopyTask @relation(fields: [copyTaskId], references: [id], onDelete: Restrict)
+
+  @@index([masterOrderReference])
+  @@index([childOrderId])
+  @@map("order_mappings")
+}
+
+// ───────────────────────────── Risk & controls ─────────────────────────────
+
+model RiskSetting {
+  id               String             @id @default(uuid()) @db.Uuid
+  userId           String             @map("user_id") @db.Uuid
+  configurationId  String?            @unique @map("configuration_id") @db.Uuid
+  groupId          String?            @unique @map("group_id") @db.Uuid
+  maxOrderQuantity Int?               @map("max_order_quantity")
+  maxDailyLoss     Decimal?           @map("max_daily_loss") @db.Decimal(18, 2)
+  maxOpenExposure  Decimal?           @map("max_open_exposure") @db.Decimal(18, 2)
+  maxOrderValue    Decimal?           @map("max_order_value") @db.Decimal(18, 2)
+  allowedExchanges String[]           @default([]) @map("allowed_exchanges")
+  enabled          Boolean            @default(true)
+  updatedAt        DateTime           @updatedAt @map("updated_at")
+  createdAt        DateTime           @default(now()) @map("created_at")
+
+  configuration CopyConfiguration? @relation(fields: [configurationId], references: [id], onDelete: Cascade)
+  group         CopyGroup?         @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("risk_settings")
+}
+
+/// One row per user. Global kill switch.
+model TradingControl {
+  id                String    @id @default(uuid()) @db.Uuid
+  userId            String    @unique @map("user_id") @db.Uuid
+  killSwitchActive  Boolean   @default(false) @map("kill_switch_active")
+  killSwitchReason  String?   @map("kill_switch_reason")
+  killSwitchAt      DateTime? @map("kill_switch_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("trading_controls")
+}
+
+model DailyRiskSnapshot {
+  id            String   @id @default(uuid()) @db.Uuid
+  accountId     String   @map("account_id") @db.Uuid
+  tradingDate   DateTime @map("trading_date") @db.Date
+  realizedPnl   Decimal  @default(0) @map("realized_pnl") @db.Decimal(18, 2)
+  unrealizedPnl Decimal  @default(0) @map("unrealized_pnl") @db.Decimal(18, 2)
+  exposure      Decimal  @default(0) @db.Decimal(18, 2)
+  /// True only if the P&L figures came from a reliable broker source.
+  pnlReliable   Boolean  @default(false) @map("pnl_reliable")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  account BrokerAccount @relation(fields: [accountId], references: [id], onDelete: Restrict)
+
+  @@unique([accountId, tradingDate])
+  @@map("daily_risk_snapshots")
+}
+
+// ───────────────────────────── Observability ─────────────────────────────
+
+model AuditLog {
+  id                String   @id @default(uuid()) @db.Uuid
+  userId            String?  @map("user_id") @db.Uuid
+  actor             String   @default("user")
+  action            String
+  entityType        String   @map("entity_type")
+  entityId          String?  @map("entity_id")
+  sanitizedMetadata Json?    @map("sanitized_metadata")
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([entityType, entityId])
+  @@map("audit_logs")
+}
+
+model Alert {
+  id             String        @id @default(uuid()) @db.Uuid
+  userId         String        @map("user_id") @db.Uuid
+  severity       AlertSeverity
+  code           String
+  message        String
+  entityType     String?       @map("entity_type")
+  entityId       String?       @map("entity_id")
+  acknowledgedAt DateTime?     @map("acknowledged_at")
+  createdAt      DateTime      @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, acknowledgedAt, createdAt])
+  @@map("alerts")
+}
+
+model WorkerHeartbeat {
+  workerId  String   @id @map("worker_id")
+  hostname  String
+  pid       Int
+  startedAt DateTime @map("started_at")
+  lastSeen  DateTime @map("last_seen")
+  info      Json?
+
+  @@map("worker_heartbeats")
+}
+
+/// Simulated broker order book used by the PAPER adapter (dev, paper sessions, tests).
+/// Lives in its own table so it is never confused with our own order records.
+model PaperBrokerOrder {
+  brokerOrderId String   @id @map("broker_order_id")
+  clientCode    String   @map("client_code")
+  orderTag      String?  @map("order_tag")
+  record        Json
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  @@index([clientCode])
+  @@map("paper_broker_orders")
+}

@@ -1,0 +1,28 @@
+{
+  "name": "copy-trading-platform",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "pnpm@9.15.9",
+  "engines": { "node": ">=20.10" },
+  "scripts": {
+    "dev:api": "pnpm --filter @ct/api dev",
+    "dev:worker": "pnpm --filter @ct/worker dev",
+    "dev:web": "pnpm --filter @ct/web dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "db:generate": "pnpm --filter @ct/database generate",
+    "db:migrate": "pnpm --filter @ct/database migrate:deploy",
+    "db:migrate:dev": "pnpm --filter @ct/database migrate:dev",
+    "db:seed:demo": "pnpm --filter @ct/database seed:demo",
+    "test": "vitest run",
+    "test:unit": "vitest run tests/unit",
+    "test:integration": "vitest run tests/integration tests/failure-recovery"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.0",
+    "typescript": "^5.6.3",
+    "tsx": "^4.19.2",
+    "vitest": "^2.1.8",
+    "dotenv": "^16.4.5"
+  }
+}

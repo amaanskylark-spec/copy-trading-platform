@@ -215,7 +215,7 @@ export async function resolveRecipients(db: Db, userId: string, configurationId:
           reasons.push('ORDER_VALUE_ABOVE_MAX');
           detail = `order value ${value.toFixed(2)} > max ${Math.min(...valueCaps)}`;
         }
-        // Exposure: approximate open notional from copied orders (see README "Risk model").
+        // Exposure: approximate open notional from today's copied child orders (README "Known limitations").
         const bySymbol = exposure.get(a.id) ?? new Map<string, number>();
         const key = `${order.exchange}:${order.symbol}`;
         const signed = (order.side === 'SELL' ? -1 : 1) * value;

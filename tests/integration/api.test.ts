@@ -316,6 +316,20 @@ describe('live trading safeguards', () => {
     expect((await db.copyConfiguration.findUniqueOrThrow({ where: { id: cfg.id } })).enabled).toBe(false);
   });
 
+  it('auto-resume after restart on a LIVE configuration requires explicit confirmation', async () => {
+    const c = await register(api.agent, 'autoresume');
+    const { master } = await world(c, 1);
+    const cfg = await createConfig(c, master.id, { tradingMode: 'MANUAL' });
+    const live = await db.copyConfiguration.update({ where: { id: cfg.id }, data: { executionMode: 'LIVE', version: { increment: 1 } } });
+    const refused = await c.patch(`/copy-configurations/${cfg.id}`, { expectedVersion: live.version, autoResumeOnRestart: true });
+    expect(refused.status).toBe(400);
+    expect(refused.body.error.code).toBe('CONFIRM_REQUIRED');
+    const ok = await c.patch(`/copy-configurations/${cfg.id}`, { expectedVersion: live.version, autoResumeOnRestart: true, confirmAutoResume: true });
+    expect(ok.status).toBe(200);
+    expect(ok.body.data.autoResumeOnRestart).toBe(true);
+    expect(await db.auditLog.count({ where: { entityId: cfg.id, action: 'configuration.updated' } })).toBe(1);
+  });
+
   it('activation with zero eligible recipients is refused', async () => {
     const c = await register(api.agent, 'zero');
     const { master } = await world(c, 0);

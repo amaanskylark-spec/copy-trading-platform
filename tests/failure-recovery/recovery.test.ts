@@ -4,7 +4,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { PrismaClient } from '@ct/database';
 import {
-  claimTasks, executeTask, pauseLiveConfigurationsOnRestart, processPendingEvents, raiseStaleTaskAlerts, reconcileUnknownTasks, recoverExpiredLeases, runExecutorOnce,
+  activateConfiguration, claimTasks, executeTask, pauseLiveConfigurationsOnRestart, resolveRecipients, processPendingEvents, raiseStaleTaskAlerts, reconcileUnknownTasks, recoverExpiredLeases, runExecutorOnce,
 } from '@ct/engine';
 import {
   ageTask, byAccount, db, ingestOnly, makeAccount, makeChildren, makeConfig, makeEngine, makeUser, masterOrder, pump, resetDb, tasksFor, type Engine,
@@ -167,6 +167,31 @@ describe('§13.12 worker crash and restart', () => {
     expect(liveNow.pausedReason).toContain('WORKER_RESTART');
     expect((await db.copyConfiguration.findUniqueOrThrow({ where: { id: paper.id } })).enabled).toBe(true);
     expect(await db.alert.count({ where: { userId: u.id, severity: 'CRITICAL' } })).toBeGreaterThan(0);
+  });
+
+  it('auto-resume survives a restart only if it was confirmed while LIVE; entering LIVE clears an unconfirmed flag', async () => {
+    const liveE = makeEngine({ LIVE_TRADING_ALLOWED: true });
+    const u = await makeUser();
+    const master = await makeAccount(u.id, 'MASTER');
+    const [child] = await makeChildren(u.id, 1);
+    await db.brokerAccount.updateMany({ where: { id: { in: [master.id, child.id] } }, data: { broker: 'ANGEL_ONE' } });
+    const c = await makeConfig(liveE, u.id, master.id, { automationAccounts: [child.id] });
+    // Flag set while PAPER (no confirmation needed there), then the config is paused.
+    const paused = await db.copyConfiguration.update({ where: { id: c.id }, data: { enabled: false, autoResumeOnRestart: true, version: { increment: 1 } } });
+    const preview = await resolveRecipients(db, u.id, c.id, { executionMode: 'LIVE' });
+    expect(preview.eligibleCount).toBe(1);
+    await activateConfiguration(db, liveE.cfg, u.id, c.id, {
+      expectedVersion: paused.version, recipientHash: preview.recipientHash, executionMode: 'LIVE', passwordVerified: true, confirmationPhrase: 'ENABLE LIVE TRADING',
+    });
+    let now = await db.copyConfiguration.findUniqueOrThrow({ where: { id: c.id } });
+    expect(now).toMatchObject({ enabled: true, executionMode: 'LIVE', autoResumeOnRestart: false });
+    expect(await pauseLiveConfigurationsOnRestart(db)).toBe(1); // unconfirmed → paused on restart
+
+    // Explicitly confirmed while LIVE (the API requires confirmAutoResume=true for this) → keeps running.
+    await db.copyConfiguration.update({ where: { id: c.id }, data: { enabled: true, pausedReason: null, autoResumeOnRestart: true } });
+    expect(await pauseLiveConfigurationsOnRestart(db)).toBe(0);
+    now = await db.copyConfiguration.findUniqueOrThrow({ where: { id: c.id } });
+    expect(now.enabled).toBe(true);
   });
 
   it('master orders that already existed when the worker started are baselined, never replayed as new copies', async () => {

@@ -90,7 +90,12 @@ export async function activateConfiguration(
     }
     // Preview with the execution mode that will be active (LIVE excludes paper accounts).
     if (c.executionMode !== input.executionMode) {
-      await tx.copyConfiguration.update({ where: { id }, data: { executionMode: input.executionMode } });
+      // Entering LIVE clears auto-resume: it must be re-confirmed while LIVE (PATCH with confirmAutoResume),
+      // so a flag set on a PAPER configuration can never carry live trading through a restart unconfirmed.
+      await tx.copyConfiguration.update({
+        where: { id },
+        data: { executionMode: input.executionMode, ...(input.executionMode === 'LIVE' ? { autoResumeOnRestart: false } : {}) },
+      });
     }
     const preview = await resolveRecipients(tx, userId, id);
     checkHash(preview, input.recipientHash);

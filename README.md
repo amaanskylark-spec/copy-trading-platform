@@ -1,0 +1,226 @@
+# Copy Desk — personal copy-trading platform
+
+Copy Desk copies orders from **your own** Angel One master account to child accounts that you own or are authorised to operate. You choose the children through named groups, or by picking accounts individually.
+
+- **Automate** mode copies to every eligible account in scope. **Manual** mode copies only to the accounts you selected.
+- Recipients are resolved on the server. The engine is idempotent and never duplicates an order, even when groups overlap, events are retried or a worker restarts.
+- Every child order is tracked separately and mapped to its master order.
+- Kill switch, pause controls, risk limits, reconciliation and a full audit trail.
+
+> **Personal use only.** This is not an advisory, signal or managed-account service. It makes no regulatory or compliance claims. Before any live use, read the current Angel One SmartAPI terms and the SEBI/exchange rules for retail algorithmic trading, and confirm you are authorised for every child account. See [Live trading](#live-trading-off-by-default) and [Known limitations](#known-limitations).
+
+Further documents: [Repository inspection](docs/REPOSITORY_INSPECTION.md) · [Architecture](docs/ARCHITECTURE.md) · [Plan, status and test matrix](docs/IMPLEMENTATION_PLAN.md)
+
+---
+
+## Stack
+
+| Layer | Technology |
+|---|---|
+| Web | React 18, TypeScript, Vite, React Router, Axios, Socket.IO client, Tailwind CSS, Lightweight Charts |
+| API | Node 20, Express (`/api/v1`), Socket.IO, JWT + bcrypt, zod, Winston, Helmet |
+| Worker | Separate always-on Node process: ingestion, event processing, execution, reconciliation, alerts, risk snapshots, heartbeat |
+| Data | PostgreSQL 14+ with Prisma. The database also holds the durable task queue (`SKIP LOCKED` + leases); there is no Redis. |
+| Broker | `BrokerAdapter` interface: Angel One SmartAPI adapter, plus a PAPER simulator for testing |
+| Deploy | VPS behind Nginx (HTTPS), run by systemd or PM2 |
+
+```
+apps/web        React SPA (UI only — no trading logic)
+apps/api        REST + Socket.IO
+apps/worker     always-on worker process
+packages/shared         enums, zod schemas, state machine, quantity maths (browser-safe)
+packages/database       Prisma schema, migrations, demo seed
+packages/broker-adapter Angel One + paper adapters
+packages/engine         all trading logic (shared by API, worker and tests)
+infra/          nginx, systemd, PM2, deploy / backup / restore scripts
+tests/          unit, integration, failure-recovery, e2e
+```
+
+## Local setup
+
+Prerequisites: Node ≥ 20.10, pnpm 9 (`npm i -g pnpm@9`) and PostgreSQL ≥ 14.
+
+```bash
+# 1. Databases (one for development, one used only by tests)
+sudo -u postgres psql -c "create role copytrader login password 'copytrader_dev' createdb;"
+sudo -u postgres psql -c "create database copytrader owner copytrader;"
+sudo -u postgres psql -c "create database copytrader_test owner copytrader;"
+
+# 2. Install and configure
+pnpm install
+cp .env.example .env
+# Fill in .env: JWT_ACCESS_SECRET and CREDENTIALS_ENCRYPTION_KEY (generate with the commands in .env.example)
+
+# 3. Migrate and seed
+pnpm db:generate
+pnpm db:migrate            # applies the migrations to DATABASE_URL
+pnpm db:migrate:test       # applies the same migrations to TEST_DATABASE_URL
+pnpm db:seed:demo          # optional: demo@example.com / DemoPass#2026, one PAPER master and 5 PAPER children
+
+# 4. Run (three terminals)
+pnpm dev:api               # http://localhost:4000/api/v1
+pnpm dev:worker
+pnpm dev:web               # http://localhost:5173 (proxies /api and /socket.io to the API)
+```
+
+Then sign in. To try it end to end:
+1. Create a group (for example "My Family") and add children.
+2. Create a configuration on the paper master and choose Automate or Manual.
+3. Review the recipient preview and activate in **PAPER**.
+4. Open **Simulator** and place a master order.
+5. Watch the child tasks fill in the **Dashboard** or **Activity**. You can close the browser; the worker keeps copying.
+
+### Commands
+
+| Command | Purpose |
+|---|---|
+| `pnpm dev:api` / `dev:worker` / `dev:web` | Development processes (tsx / Vite) |
+| `pnpm typecheck` | TypeScript check of every package |
+| `pnpm build` | Production builds (`apps/api/dist`, `apps/worker/dist`, `apps/web/dist`) |
+| `pnpm db:migrate` | `prisma migrate deploy` (production-safe) |
+| `pnpm db:migrate:dev` | Create a new migration after changing `schema.prisma` |
+| `pnpm db:migrate:test` | Migrate the test database |
+| `pnpm db:seed:demo` | Demo user and paper accounts |
+| `pnpm test` | Whole automated suite |
+| `pnpm test:unit` / `pnpm test:integration` | Subsets |
+
+## Environment variables
+
+All variables are listed with comments in [`.env.example`](.env.example). For production, start from [`infra/deployment/copy-desk.env.example`](infra/deployment/copy-desk.env.example). The important ones:
+
+| Variable | Default | Notes |
+|---|---|---|
+| `DATABASE_URL` / `TEST_DATABASE_URL` | — | The tests refuse to run unless the test URL points to a separate database. |
+| `JWT_ACCESS_SECRET` | — | At least 32 characters. |
+| `CREDENTIALS_ENCRYPTION_KEY` | — | 32 bytes (base64). Encrypts broker credentials and sessions with AES-256-GCM. **Back it up separately.** Without it, stored credentials cannot be recovered. |
+| `CORS_ORIGINS`, `COOKIE_SECURE`, `ALLOW_REGISTRATION` | dev-friendly values | In production: your HTTPS origin, `true`, and `false` after you have registered. |
+| `API_HOST` | `0.0.0.0` | Use `127.0.0.1` in production behind Nginx. |
+| `LIVE_TRADING_ALLOWED` | `false` | Server-wide master switch for live orders. Both the API and the worker enforce it. |
+| `MAX_COPY_DELAY_SECONDS` | `60` | A copy that could not be placed within this many seconds of the master order is blocked as `STALE`, never placed late. |
+| `UNKNOWN_RECONCILE_GRACE_SECONDS`, `MAX_TASK_ATTEMPTS` | `60`, `3` | Control how UNKNOWN orders are reconciled. |
+| `ANGEL_CLIENT_PUBLIC_IP` | — | Your **registered static IP**. Angel One requires one for API orders since 1 April 2026. |
+| `ANGEL_MAX_ORDERS_PER_SECOND` | `8` | Token bucket per API key, below Angel's limit of about 9 per second. |
+| `RISK_SNAPSHOT_SECONDS` | `60` | How often broker positions are read for the daily-loss limit. |
+
+The frontend bundle contains no secrets. The browser only talks to `/api` and `/socket.io` on its own origin.
+
+## Tests
+
+```bash
+pnpm db:migrate:test && pnpm test        # 74 tests in 7 files
+```
+
+Everything runs against the PAPER simulator or a mock SmartAPI server. **No test places a live order**: `tests/setup-env.ts` forces the test database and `LIVE_TRADING_ALLOWED=false`. The 20 required scenarios from spec §13 each map to a named test; see the [test matrix](docs/IMPLEMENTATION_PLAN.md#test-matrix-spec-13).
+
+| Suite | Covers |
+|---|---|
+| `tests/unit` | Quantity rules, state machine, error classification, order building, security helpers, the Angel adapter against a mock SmartAPI |
+| `tests/integration/copy-engine.test.ts` | Deduplication, overlapping groups, Manual and Automate scopes, disabled or disconnected accounts, risk, rejections, partial fills / modify / cancel, expired credentials, rate limiting, configuration changes after acceptance |
+| `tests/integration/api.test.ts` | Auth, secret handling, groups, cross-user isolation, mode-switch races, kill switch, LIVE safeguards |
+| `tests/integration/risk-snapshots.test.ts` | Daily-loss limit from position snapshots |
+| `tests/failure-recovery` | Unknown order status, worker crash and restart, database outage, expired leases, concurrent workers |
+| `tests/e2e/paper-flow.test.ts` | Starts the real worker **process** and copies with no browser connected; graceful SIGTERM |
+
+Additional checks against running servers (demo seed required):
+
+```bash
+./scripts/smoke.sh                               # API-level paper flow: groups, overlap, Manual/Automate, fills
+npm i -D playwright && npx playwright install chromium
+WEB_URL=http://127.0.0.1:5173 node scripts/ui-smoke.mjs   # 18-step browser walk-through of the UI
+```
+
+Both scripts leave paused "Smoke …" and "UI Test …" configurations in the database they run against. Run them only on development data.
+
+## How it works (short version)
+
+1. The worker watches the master account through the order-update WebSocket **and** order-book polling. Duplicate observations are dropped by unique keys.
+2. Each master order becomes a `copy_event`. One service (`resolveRecipients`) decides who receives it: mode, scope, groups, overlaps, eligibility, quantity and risk. The result is saved as a snapshot. The UI preview calls the same service.
+3. One `copy_task` is created per child, with a unique `(event, child)` pair. Tasks are claimed with `SKIP LOCKED` and leases. `SUBMITTING` is committed before the broker is called.
+4. If the outcome is ambiguous (timeout or 5xx), the task becomes `UNKNOWN`. The reconciler then finds the order by its deterministic order tag. It never resubmits blindly.
+5. Fills, partial fills, rejections, modifications and cancellations are synced for each child order. Modifications and cancellations of master orders are propagated.
+
+See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for the state machine, overlap and precedence rules, and the safety invariants.
+
+### Controls and their exact behaviour
+
+- **Pause / mode switch**: stops *new* copies at once and atomically. Positions and open orders are **never** liquidated or cancelled. Close them yourself in the broker if you want to.
+- **Kill switch**: pauses every configuration, needs your password to release, and resumes nothing automatically.
+- **Mode switch and activation**: you confirm a server-computed recipient preview. If recipients or the configuration changed after you loaded the preview, the request is rejected (`RECIPIENTS_CHANGED` / `VERSION_CONFLICT`).
+- **Quantity**: member override > account override > group default > 1×. Quantities round down to whole lots. The strictest cap wins, and an order above a cap is **blocked, not shrunk**.
+
+## Deployment (VPS)
+
+Use the files in `infra/`:
+
+1. **Server**: Ubuntu/Debian with Node 20, pnpm 9, PostgreSQL and Nginx. PostgreSQL listens on localhost only and port 5432 is **not** opened in the firewall. Open only 22, 80 and 443 (`ufw`).
+2. **Static IP**: register the VPS's public IP with Angel One (primary, plus an optional secondary) and set `ANGEL_CLIENT_PUBLIC_IP`.
+3. **User and code**:
+   ```bash
+   sudo useradd --system --create-home copydesk
+   sudo git clone <repo> /opt/copy-desk
+   sudo chown -R copydesk /opt/copy-desk
+   ```
+4. **Environment**: `sudo install -m 600 -o copydesk infra/deployment/copy-desk.env.example /etc/copy-desk/copy-desk.env`, then fill it in.
+5. **Nginx**:
+   - copy `infra/nginx/copy-desk.conf` to `sites-available` and `copy-desk-proxy.conf` to `/etc/nginx/snippets/`;
+   - set your domain;
+   - run `certbot --nginx`;
+   - run `mkdir -p /var/www/copy-desk`.
+6. **systemd**: copy `infra/systemd/*.service` and `*.timer` to `/etc/systemd/system/`, then:
+   ```bash
+   systemctl daemon-reload
+   systemctl enable --now copy-desk-api copy-desk-worker copy-desk-backup.timer
+   ```
+   PM2 is an alternative: `infra/deployment/ecosystem.config.cjs`.
+7. **Deploy and update**: `./infra/deployment/deploy.sh` installs, runs the tests (if `TEST_DATABASE_URL` is set), builds, backs up, migrates, publishes the SPA, restarts the services and checks `/api/v1/readiness`.
+
+Production processes run the built bundles with plain Node (`node dist/server.js`, `node dist/worker.js`); tsx is not needed. `GET /api/v1/health` reports liveness. `GET /api/v1/readiness` returns 503 when the database is down or the worker heartbeat is stale; point an uptime monitor at it.
+
+## Backup and recovery
+
+- **Backups**: `infra/deployment/backup.sh` writes a `pg_dump` custom-format archive with a checksum and retention. The systemd timer runs it twice a day. **Copy backups off the server.** Keep `CREDENTIALS_ENCRYPTION_KEY` and `JWT_ACCESS_SECRET` in a password manager; they are not in the dump.
+- **Restore** (`infra/deployment/restore.sh`, tested locally):
+  1. stop the worker and the API;
+  2. restore into an **empty** database (the script refuses a non-empty one);
+  3. run `pnpm db:migrate`;
+  4. start the services;
+  5. compare the Orders page with each broker's order book before re-activating anything. Orders placed after the backup are not in the restored data.
+
+**Automatic recovery behaviour**
+
+| Event | What happens |
+|---|---|
+| Browser closed | Nothing changes; the worker keeps copying. |
+| Worker crash or restart | Durable tasks resume. Expired `SUBMITTING` leases become `UNKNOWN` and are reconciled by order tag, never resubmitted blindly. **LIVE configurations are paused** (`WORKER_RESTART`) with a critical alert. Master orders placed while the worker was down are **baselined, not copied**. |
+| Database outage | Loops back off and retry. An order accepted by the broker just before the outage is reconciled from the broker afterwards. |
+| Broker timeout or 5xx | The task becomes `UNKNOWN`. It is looked up by order tag; if the order is still absent after the grace period it is retried once, up to `MAX_TASK_ATTEMPTS`, then fails with an alert. |
+| Expired or invalid Angel credentials | The account is marked `EXPIRED` and a critical `BROKER_SESSION_EXPIRED` alert is raised. The task that hit the error fails (the broker refused it, so no order exists). Later copies to that account are blocked (`ACCOUNT_DISCONNECTED`), not queued forever, while the other children continue. Reconnect from **Accounts**. With a TOTP secret stored, the adapter generates the code at login; without one, you type it in. |
+
+The `autoResumeOnRestart` option lets a LIVE configuration keep running across worker restarts. It is off by default, is available only through the API (not the UI), needs `confirmAutoResume: true` while the configuration is LIVE, and is cleared whenever a configuration enters LIVE.
+
+## Live trading (off by default)
+
+All of the following are required:
+1. `LIVE_TRADING_ALLOWED=true` on the server, then restart the API and the worker.
+2. Angel One master and child accounts connected from the static-IP server (API key, client code, PIN and TOTP), each child marked **copy-enabled** and opted in for automation where relevant.
+3. In the UI, activate a configuration with **LIVE** selected. This requires your password again, the typed phrase `ENABLE LIVE TRADING`, a non-paper master, and confirmation of the LIVE recipient preview (paper children are excluded).
+
+Recommended first run (spec §14, Phase 7):
+- one child account and `maxOrderQuantity` = 1 lot;
+- an exchange and product allowlist, and a daily-loss limit;
+- a LIMIT-order master trade during normal market hours;
+- compare the result with the broker's order book;
+- turn `LIVE_TRADING_ALLOWED` off again when you finish.
+
+## Known limitations
+
+- **The Angel One adapter has only been tested against a mock SmartAPI.** No real credentials or static IP were available while building it. Endpoints, payloads and error codes follow the public documentation as of October 2026. Check them, and run Phase 7, before trusting it with money.
+- **Static IP:** Angel One maps one static IP to one client. It can be shared only within a SEBI-defined family, on written request. Several children on one server may therefore need broker approval or separate IPs. This is an operational constraint, not something the code can solve.
+- **No broker postback endpoint.** Angel does not document an authentication scheme for postbacks, so V1 uses the order-update WebSocket plus order-book polling.
+- **Market orders** are converted to protected LIMIT orders (or blocked, depending on the configuration), and IOC is sent as DAY, in line with Angel's restrictions on algo orders.
+- **Paused or killed configurations do not propagate master modifications or cancellations** to child orders that are already open. Manage those orders in the broker. This follows from "pause means stop sending orders".
+- **Daily-loss limit** relies on broker P&L. It cannot be enforced for PAPER accounts, or when the broker's positions response has no P&L. In those cases it fails open and raises a `DAILY_LOSS_UNVERIFIABLE` alert, so you know it is not active. The other limits still apply.
+- **Open exposure** is estimated from today's copied orders (quantity × price), not from broker margin data.
+- Single API instance (Socket.IO rooms are in-process). Several workers can run safely, but one is enough.
+- Rate limits: 20 requests per minute per IP on `/auth/*` (plus Nginx `limit_req`), and 600 per minute per user on the other authenticated routes.
+- Not done yet: deployment on your server, a restore drill there, and live validation (Phases 6–7 in the [plan](docs/IMPLEMENTATION_PLAN.md)).

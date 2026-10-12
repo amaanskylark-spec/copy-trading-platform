@@ -1,0 +1,10 @@
+# /etc/systemd/system/copy-desk-backup.service  (triggered by copy-desk-backup.timer)
+[Unit]
+Description=Copy Desk PostgreSQL backup
+
+[Service]
+Type=oneshot
+User=copydesk
+EnvironmentFile=/etc/copy-desk/copy-desk.env
+Environment=BACKUP_DIR=/var/backups/copy-desk
+ExecStart=/opt/copy-desk/infra/deployment/backup.sh

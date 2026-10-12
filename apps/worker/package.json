@@ -6,14 +6,16 @@
   "scripts": {
     "dev": "dotenv -e ../../.env -- tsx watch src/worker.ts",
     "start": "dotenv -e ../../.env -- tsx src/worker.ts",
-    "build": "tsup src/worker.ts --format esm --platform node --target node20 --out-dir dist --clean --external @prisma/client",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "build": "tsup",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "start:prod": "node --enable-source-maps dist/worker.js"
   },
   "dependencies": {
-    "@ct/shared": "workspace:*",
-    "@ct/database": "workspace:*",
     "@ct/broker-adapter": "workspace:*",
+    "@ct/database": "workspace:*",
     "@ct/engine": "workspace:*",
+    "@ct/shared": "workspace:*",
+    "@prisma/client": "5.22.0",
     "pg": "^8.13.1"
   },
   "devDependencies": {

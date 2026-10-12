@@ -1,0 +1,12 @@
+# /etc/systemd/system/copy-desk-backup.timer
+# Daily after market close (IST) plus a midday snapshot. Adjust to taste.
+[Unit]
+Description=Copy Desk PostgreSQL backup schedule
+
+[Timer]
+OnCalendar=*-*-* 16:15:00 Asia/Kolkata
+OnCalendar=*-*-* 12:30:00 Asia/Kolkata
+Persistent=true
+
+[Install]
+WantedBy=timers.target

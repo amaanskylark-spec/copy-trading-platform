@@ -1,0 +1,36 @@
+# /etc/systemd/system/copy-desk-worker.service
+# The always-on copy worker. It must keep running when no browser is open.
+# NOTE: every (re)start of the worker pauses LIVE configurations (no auto-resume) and raises a
+# CRITICAL alert. Re-activate them from the UI after checking the recipient preview.
+[Unit]
+Description=Copy Desk worker (ingestion, execution, reconciliation)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=copydesk
+Group=copydesk
+WorkingDirectory=/opt/copy-desk/apps/worker
+EnvironmentFile=/etc/copy-desk/copy-desk.env
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node --enable-source-maps dist/worker.js
+Restart=always
+RestartSec=5
+# Graceful drain: in-flight broker calls finish; leases protect anything else.
+KillSignal=SIGTERM
+TimeoutStopSec=30
+StandardOutput=journal
+StandardError=journal
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

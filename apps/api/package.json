@@ -6,14 +6,16 @@
   "scripts": {
     "dev": "dotenv -e ../../.env -- tsx watch src/server.ts",
     "start": "dotenv -e ../../.env -- tsx src/server.ts",
-    "build": "tsup src/server.ts --format esm --platform node --target node20 --out-dir dist --clean --external @prisma/client --external bcrypt",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "build": "tsup",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "start:prod": "node --enable-source-maps dist/server.js"
   },
   "dependencies": {
-    "@ct/shared": "workspace:*",
-    "@ct/database": "workspace:*",
     "@ct/broker-adapter": "workspace:*",
+    "@ct/database": "workspace:*",
     "@ct/engine": "workspace:*",
+    "@ct/shared": "workspace:*",
+    "@prisma/client": "5.22.0",
     "bcrypt": "^5.1.1",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
@@ -21,9 +23,9 @@
     "express-rate-limit": "^7.4.1",
     "helmet": "^8.0.0",
     "jsonwebtoken": "^9.0.2",
+    "pg": "^8.13.1",
     "socket.io": "^4.8.1",
-    "zod": "^3.23.8",
-    "pg": "^8.13.1"
+    "zod": "^3.23.8"
   },
   "devDependencies": {
     "@types/bcrypt": "^5.0.2",

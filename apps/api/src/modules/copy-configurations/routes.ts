@@ -162,6 +162,7 @@ export function configurationRoutes(deps: ApiDeps) {
       const preview = await resolveRecipients(db, userId, req.params.id, {
         tradingMode: body.tradingMode,
         recipientScope: body.recipientScope,
+        executionMode: body.executionMode,
         order: body.sampleOrder
           ? { symbol: body.sampleOrder.symbol, exchange: body.sampleOrder.exchange, quantity: body.sampleOrder.quantity, lotSize: body.sampleOrder.lotSize, price: body.sampleOrder.price ?? null, productType: body.sampleOrder.productType, side: 'BUY' }
           : null,

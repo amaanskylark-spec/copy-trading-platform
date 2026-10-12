@@ -53,6 +53,8 @@ export interface OrderLike {
 }
 
 export interface ResolveOptions {
+  /** Preview a hypothetical execution mode (used before activating in LIVE). */
+  executionMode?: ExecutionMode;
   tradingMode?: TradingMode;
   recipientScope?: RecipientScope;
   order?: OrderLike | null;
@@ -80,7 +82,7 @@ export async function resolveRecipients(db: Db, userId: string, configurationId:
   const mode: TradingMode = opts.tradingMode ?? config.tradingMode;
   const scope: RecipientScope = mode === 'MANUAL' ? 'SELECTED' : (opts.recipientScope ?? config.recipientScope);
   const selectionScope = mode === 'MANUAL' ? 'MANUAL' : 'AUTOMATION';
-  const executionMode: ExecutionMode = config.executionMode;
+  const executionMode: ExecutionMode = opts.executionMode ?? config.executionMode;
   const control = await db.tradingControl.findUnique({ where: { userId } });
   const warnings: string[] = [];
 
@@ -227,7 +229,7 @@ export async function resolveRecipients(db: Db, userId: string, configurationId:
           detail = `exposure ${after.toFixed(0)} > max ${Math.min(...expCaps)}`;
         }
         // Daily loss: enforced only when reliable P&L is available; exposure-reducing orders still allowed.
-        const lossCaps = [a.maxDailyLoss, configRisk?.maxDailyLoss].map(n).filter((x): x is number => x != null && x > 0);
+        const lossCaps = [a.maxDailyLoss, gRisk?.maxDailyLoss, configRisk?.maxDailyLoss].map(n).filter((x): x is number => x != null && x > 0);
         const dayPnl = pnl.get(a.id);
         if (increases && lossCaps.length && dayPnl != null && dayPnl <= -Math.min(...lossCaps)) reasons.push('DAILY_LOSS_LIMIT');
       }

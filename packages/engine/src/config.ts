@@ -26,6 +26,7 @@ const schema = z.object({
   WORKER_POLL_MS: z.coerce.number().int().min(20).default(250),
   WORKER_LEASE_SECONDS: z.coerce.number().int().min(5).default(30),
   WORKER_HEARTBEAT_SECONDS: z.coerce.number().int().min(1).default(5),
+  RISK_SNAPSHOT_SECONDS: z.coerce.number().int().min(5).default(60),
   LOG_LEVEL: z.string().default('info'),
 });
 

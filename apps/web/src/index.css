@@ -1,0 +1,25 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+  body {
+    font-feature-settings: 'cv11', 'ss01';
+  }
+  ::selection {
+    background: rgba(16, 185, 129, 0.35);
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #2a3445 transparent;
+  }
+}
+
+@layer utilities {
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}

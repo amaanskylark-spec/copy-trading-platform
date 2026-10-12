@@ -7,6 +7,7 @@
  *   execution       copy_tasks → broker              (leases, SUBMITTING committed before call)
  *   reconciliation  UNKNOWN / open orders ↔ broker order books
  *   recovery        expired leases → UNKNOWN, stale-task alerts
+ *   risk-snapshots  broker positions → daily_risk_snapshots (daily-loss limit input)
  *   heartbeat       worker_heartbeats (API readiness + dashboard)
  *
  * Only ONE worker instance runs ingestion at a time (Postgres advisory lock); any number may
@@ -27,6 +28,7 @@ import {
   reconcileUnknownTasks,
   recoverExpiredLeases,
   runExecutorOnce,
+  snapshotDailyRisk,
   syncOpenChildOrders,
   type ExecDeps,
 } from '@ct/engine';
@@ -108,6 +110,9 @@ async function main() {
     await syncOpenChildOrders(deps);
   });
   loop('alerts', 15_000, () => raiseStaleTaskAlerts(deps));
+  loop('risk-snapshots', cfg.RISK_SNAPSHOT_SECONDS * 1000, async () => {
+    await snapshotDailyRisk(deps);
+  });
   loop('heartbeat', cfg.WORKER_HEARTBEAT_SECONDS * 1000, async () => {
     await db.workerHeartbeat.upsert({
       where: { workerId },

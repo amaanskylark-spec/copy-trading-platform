@@ -165,6 +165,7 @@ export const previewRecipientsSchema = z.object({
   /** Preview a hypothetical mode/scope before switching. Defaults to the persisted values. */
   tradingMode: z.enum(TRADING_MODES).optional(),
   recipientScope: z.enum(RECIPIENT_SCOPES).optional(),
+  executionMode: z.enum(EXECUTION_MODES).optional(),
   sampleOrder: sampleOrderSchema.optional(),
 });
 

@@ -7,8 +7,11 @@ import { db, type Engine } from './harness';
 
 export const PASSWORD = 'Str0ng-Test-Pass';
 
-export function makeApi(e: Engine) {
-  const app = createApp({ db, cfg: loadApiConfig({ ALLOW_REGISTRATION: true }), ecfg: e.cfg, brokers: e.brokers, log: createLogger('api-test') });
+/** Dev-preview settings from .env must not leak into tests; tests opt in explicitly. */
+const DEV_ONLY_DEFAULTS = { WEB_DIST_DIR: undefined, FRAME_ANCESTORS: undefined, COOKIE_SECURE: false };
+
+export function makeApi(e: Engine, cfgOverrides: Record<string, unknown> = {}) {
+  const app = createApp({ db, cfg: loadApiConfig({ ALLOW_REGISTRATION: true, ...DEV_ONLY_DEFAULTS, ...cfgOverrides }), ecfg: e.cfg, brokers: e.brokers, log: createLogger('api-test') });
   const agent = request(app);
   return { app, agent };
 }

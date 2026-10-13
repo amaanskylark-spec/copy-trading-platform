@@ -63,6 +63,8 @@ pnpm dev:worker
 pnpm dev:web               # http://localhost:5173 (proxies /api and /socket.io to the API)
 ```
 
+**Single-port alternative.** Run `pnpm --filter @ct/web build` and set `WEB_DIST_DIR=../web/dist` in `.env`. The API then serves the UI, `/api` and `/socket.io` together on **http://localhost:4000**, and you don't need `dev:web`. This suits a remote or embedded preview. Add `FRAME_ANCESTORS="'self' https:"` only if the preview shows the app inside a frame. Both settings are for development; in production, Nginx serves the UI.
+
 Then sign in. To try it end to end:
 1. Create a group (for example "My Family") and add children.
 2. Create a configuration on the paper master and choose Automate or Manual.
@@ -101,13 +103,15 @@ All variables are listed with comments in [`.env.example`](.env.example). For pr
 | `ANGEL_CLIENT_PUBLIC_IP` | — | Your **registered static IP**. Angel One requires one for API orders since 1 April 2026. |
 | `ANGEL_MAX_ORDERS_PER_SECOND` | `8` | Token bucket per API key, below Angel's limit of about 9 per second. |
 | `RISK_SNAPSHOT_SECONDS` | `60` | How often broker positions are read for the daily-loss limit. |
+| `WEB_DIST_DIR` | unset | Development only: the API also serves the built SPA on its own port (see Local setup). |
+| `FRAME_ANCESTORS` | unset (same-origin only) | Development only: origins allowed to show the app in a frame (CSP `frame-ancestors`). Never set it in production. |
 
 The frontend bundle contains no secrets. The browser only talks to `/api` and `/socket.io` on its own origin.
 
 ## Tests
 
 ```bash
-pnpm db:migrate:test && pnpm test        # 74 tests in 7 files
+pnpm db:migrate:test && pnpm test        # 79 tests in 8 files
 ```
 
 Everything runs against the PAPER simulator or a mock SmartAPI server. **No test places a live order**: `tests/setup-env.ts` forces the test database and `LIVE_TRADING_ALLOWED=false`. The 20 required scenarios from spec §13 each map to a named test; see the [test matrix](docs/IMPLEMENTATION_PLAN.md#test-matrix-spec-13).
@@ -118,6 +122,7 @@ Everything runs against the PAPER simulator or a mock SmartAPI server. **No test
 | `tests/integration/copy-engine.test.ts` | Deduplication, overlapping groups, Manual and Automate scopes, disabled or disconnected accounts, risk, rejections, partial fills / modify / cancel, expired credentials, rate limiting, configuration changes after acceptance |
 | `tests/integration/api.test.ts` | Auth, secret handling, groups, cross-user isolation, mode-switch races, kill switch, LIVE safeguards |
 | `tests/integration/risk-snapshots.test.ts` | Daily-loss limit from position snapshots |
+| `tests/integration/web-static.test.ts` | Optional same-origin SPA hosting, frame-embedding and CSP headers |
 | `tests/failure-recovery` | Unknown order status, worker crash and restart, database outage, expired leases, concurrent workers |
 | `tests/e2e/paper-flow.test.ts` | Starts the real worker **process** and copies with no browser connected; graceful SIGTERM |
 

@@ -1,5 +1,4 @@
 import express from 'express';
-import helmet from 'helmet';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import rateLimit from 'express-rate-limit';
@@ -14,12 +13,13 @@ import { tradingDataRoutes } from './modules/orders/routes.js';
 import { riskRoutes } from './modules/risk/routes.js';
 import { auditRoutes } from './modules/audit/routes.js';
 import { dashboardRoutes, workerStatus } from './modules/dashboard/routes.js';
+import { securityHeaders, serveWebApp } from './web-static.js';
 
 export function createApp(deps: ApiDeps) {
   const app = express();
   app.set('trust proxy', 1); // behind Nginx
   app.disable('x-powered-by');
-  app.use(helmet());
+  app.use(securityHeaders(deps.cfg));
   const origins = deps.cfg.CORS_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean);
   app.use(cors({ origin: origins, credentials: true }));
   app.use(express.json({ limit: '200kb' }));
@@ -61,6 +61,7 @@ export function createApp(deps: ApiDeps) {
 
   app.use('/api/v1', api);
   app.use('/api', (_req, res) => res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Route not found' } }));
+  if (deps.cfg.WEB_DIST_DIR) serveWebApp(app, deps.cfg.WEB_DIST_DIR, deps.log);
   app.use(errorHandler(deps.log));
   return app;
 }

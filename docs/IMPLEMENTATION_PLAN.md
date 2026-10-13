@@ -5,7 +5,7 @@ Legend:
 - 🟡 implemented, but only validated against mocks or simulation;
 - ⬜ not done (needs your infrastructure, your accounts or your decision).
 
-Current test run: **72 tests in 7 files, all passing** (`pnpm test`). On top of that, a scripted headless-browser walk-through of the UI (`scripts/ui-smoke.mjs`) passes 18 of 18 steps.
+Current test run: **79 tests in 8 files, all passing** (`pnpm test`). On top of that, a scripted headless-browser walk-through of the UI (`scripts/ui-smoke.mjs`) passes 18 of 18 steps.
 
 ## Phases (spec §14)
 
@@ -100,6 +100,6 @@ All of these use the PAPER broker or a mock SmartAPI. No automated test places a
 | Backend keeps running with the browser closed | ✅ |
 | Restart recovery never blindly duplicates unknown orders | ✅ |
 | Risk limits, pause, kill switch, audit logs and reconciliation work | ✅ |
-| Paper and failure-recovery tests pass | ✅ 72 of 72 |
+| Paper and failure-recovery tests pass | ✅ 79 of 79 |
 | Deployment, backup and recovery documented | ✅ README + `infra/`, drill run locally; ⬜ to repeat on the server |
 | Live trading off by default; enabled only with explicit authenticated confirmation | ✅ |

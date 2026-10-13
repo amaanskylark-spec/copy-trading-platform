@@ -13,6 +13,10 @@ const schema = z.object({
   COOKIE_SECURE: bool.default(false),
   ALLOW_REGISTRATION: bool.default(true),
   WORKER_HEARTBEAT_SECONDS: z.coerce.number().int().default(5),
+  /** Optional: serve the built web app (apps/web/dist) from the API on the same origin. Production uses Nginx instead. */
+  WEB_DIST_DIR: z.string().trim().optional().transform((v) => v || undefined),
+  /** Optional: origins allowed to embed the app in a frame (CSP frame-ancestors), e.g. a dev preview host. Unset = same-origin only. */
+  FRAME_ANCESTORS: z.string().trim().optional().transform((v) => v || undefined),
 });
 
 export type ApiConfig = z.infer<typeof schema>;

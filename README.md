@@ -9,6 +9,8 @@ Copy Desk copies orders from **your own** Angel One master account to child acco
 
 > **Personal use only.** This is not an advisory, signal or managed-account service. It makes no regulatory or compliance claims. Before any live use, read the current Angel One SmartAPI terms and the SEBI/exchange rules for retail algorithmic trading, and confirm you are authorised for every child account. See [Live trading](#live-trading-off-by-default) and [Known limitations](#known-limitations).
 
+**Setting up? Start with [the complete setup guide](docs/DATABASE_AND_ACCOUNTS_SETUP.md)**: database (local PostgreSQL or Supabase), your login, broker accounts, groups, configurations, backups and troubleshooting.
+
 Further documents: [Repository inspection](docs/REPOSITORY_INSPECTION.md) · [Architecture](docs/ARCHITECTURE.md) · [Plan, status and test matrix](docs/IMPLEMENTATION_PLAN.md)
 
 ---
@@ -39,6 +41,8 @@ tests/          unit, integration, failure-recovery, e2e
 ## Local setup
 
 Prerequisites: Node ≥ 20.10, pnpm 9 (`npm i -g pnpm@9`) and PostgreSQL ≥ 14.
+
+Quickest path: `cp .env.example .env`, fill in the secrets, then run `./scripts/setup-local-db.sh`. It installs PostgreSQL if needed, creates the databases, migrates and seeds. For Supabase, see the [setup guide, Part 2B](docs/DATABASE_AND_ACCOUNTS_SETUP.md#part-2b--database-option-b-supabase). The manual steps:
 
 ```bash
 # 1. Databases (one for development, one used only by tests)

@@ -21,8 +21,12 @@ export type CopyTrigger = (typeof COPY_TRIGGERS)[number];
 export const MARKET_ORDER_POLICIES = ['BLOCK', 'CONVERT_TO_LIMIT'] as const;
 export type MarketOrderPolicy = (typeof MARKET_ORDER_POLICIES)[number];
 
-export const BROKERS = ['ANGEL_ONE', 'PAPER'] as const;
+export const BROKERS = ['ANGEL_ONE', 'ZERODHA', 'UPSTOX', 'FYERS', 'DHAN', 'PAPER'] as const;
 export type BrokerName = (typeof BROKERS)[number];
+
+/** USER = the name was typed by the user and is never overwritten; BROKER = follow the broker profile name. */
+export const DISPLAY_NAME_SOURCES = ['USER', 'BROKER'] as const;
+export type DisplayNameSource = (typeof DISPLAY_NAME_SOURCES)[number];
 
 export const ACCOUNT_ROLES = ['MASTER', 'CHILD'] as const;
 export type AccountRole = (typeof ACCOUNT_ROLES)[number];

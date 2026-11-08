@@ -1,3 +1,4 @@
+import { BROKER_INFO, type BrokerName } from '@ct/shared';
 import { Link } from 'react-router-dom';
 import { api } from '../lib/api';
 import { useResource } from '../lib/hooks';
@@ -119,7 +120,7 @@ export function DashboardPage() {
               <ul className="space-y-2">
                 {s.masters.map((m) => (
                   <li key={m.id} className="flex items-center justify-between gap-2">
-                    <div><div className="text-sm text-slate-200">{m.displayName}</div><div className="text-[11px] text-slate-500">{m.broker === 'PAPER' ? 'Paper' : 'Angel One'}</div></div>
+                    <div><div className="text-sm text-slate-200">{m.displayName}</div><div className="text-[11px] text-slate-500">{BROKER_INFO[m.broker as BrokerName]?.shortLabel ?? m.broker}</div></div>
                     <ConnectionBadge status={m.connectionStatus} />
                   </li>
                 ))}

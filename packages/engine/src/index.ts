@@ -3,6 +3,7 @@ export * from './logger.js';
 export * from './crypto.js';
 export * from './observability.js';
 export * from './brokers.js';
+export * from './broker-auth.js';
 export * from './recipient-resolution.js';
 export * from './ingestion.js';
 export * from './tasks.js';

@@ -1,7 +1,20 @@
 import { Router } from 'express';
-import { createAccountSchema, maskClientCode, reconnectAccountSchema, updateAccountSchema } from '@ct/shared';
-import { audit, connectAccount, encryptCredentials, notify } from '@ct/engine';
+import type { Request } from 'express';
+import {
+  BROKER_INFO,
+  brokerCallbackPath,
+  credentialProblems,
+  createAccountSchema,
+  maskClientCode,
+  placeholderDisplayName,
+  reconnectAccountSchema,
+  updateAccountSchema,
+  type BrokerName,
+} from '@ct/shared';
+import { audit, connectAccount, decryptCredentials, encryptCredentials, notify, startBrokerOAuth } from '@ct/engine';
+import { BrokerError } from '@ct/broker-adapter';
 import type { BrokerAccount } from '@ct/database';
+import type { ApiConfig } from '../../config.js';
 import type { ApiDeps } from '../../deps.js';
 import { ah, HttpError, notFound, parse } from '../../middleware/errors.js';
 import { uid } from '../../middleware/auth.js';
@@ -14,6 +27,10 @@ export function presentAccount(a: BrokerAccount & { _count?: { memberships: numb
     accountRole: a.accountRole,
     clientCodeMasked: maskClientCode(a.clientCode),
     displayName: a.displayName,
+    /** USER = typed by the user (never overwritten); BROKER = follows the broker profile name. */
+    displayNameSource: a.displayNameSource,
+    brokerProfileName: a.brokerProfileName,
+    authType: BROKER_INFO[a.broker].authType,
     connectionStatus: a.connectionStatus,
     connectionMessage: a.connectionMessage,
     copyEnabled: a.copyEnabled,
@@ -35,6 +52,18 @@ export function presentAccount(a: BrokerAccount & { _count?: { memberships: numb
   };
 }
 
+/** Origin the user's browser sees (for broker redirect URLs). */
+export function publicBaseUrl(cfg: ApiConfig, req: Request): string {
+  if (cfg.PUBLIC_BASE_URL) return cfg.PUBLIC_BASE_URL;
+  const proto = String(req.headers['x-forwarded-proto'] ?? req.protocol).split(',')[0].trim();
+  const host = String(req.headers['x-forwarded-host'] ?? req.get('host') ?? 'localhost').split(',')[0].trim();
+  return `${proto}://${host}`;
+}
+
+export function redirectUriFor(cfg: ApiConfig, req: Request, broker: BrokerName) {
+  return publicBaseUrl(cfg, req) + brokerCallbackPath(broker);
+}
+
 export function accountRoutes(deps: ApiDeps) {
   const r = Router();
   const { db, ecfg, brokers } = deps;
@@ -44,6 +73,21 @@ export function accountRoutes(deps: ApiDeps) {
     if (!a) throw notFound('Account');
     return a;
   }
+
+  /** Non-secret broker setup info: the redirect URLs to register on Zerodha/Upstox/Fyers apps. */
+  r.get(
+    '/broker-auth-info',
+    ah(async (req, res) => {
+      const oauth = (Object.keys(BROKER_INFO) as BrokerName[]).filter((b) => BROKER_INFO[b].authType === 'OAUTH');
+      res.json({
+        data: {
+          publicBaseUrl: publicBaseUrl(deps.cfg, req),
+          publicBaseUrlConfigured: !!deps.cfg.PUBLIC_BASE_URL,
+          redirectUris: Object.fromEntries(oauth.map((b) => [b, redirectUriFor(deps.cfg, req, b)])),
+        },
+      });
+    }),
+  );
 
   r.get(
     '/',
@@ -65,12 +109,15 @@ export function accountRoutes(deps: ApiDeps) {
       const clientCode = body.clientCode.toUpperCase();
       const dup = await db.brokerAccount.findFirst({ where: { userId, broker: body.broker, clientCode, deletedAt: null } });
       if (dup) throw new HttpError(409, 'ACCOUNT_EXISTS', 'This broker account is already connected');
-      const encryptedCredentials = body.broker === 'ANGEL_ONE' && body.credentials ? encryptCredentials(body.credentials, ecfg) : null;
+      const encryptedCredentials = body.broker !== 'PAPER' && body.credentials ? encryptCredentials(body.credentials, ecfg) : null;
       // Re-adding a previously removed account restores the row (keeps history linked).
       const prev = await db.brokerAccount.findFirst({ where: { userId, broker: body.broker, clientCode } });
+      // No name typed → follow the broker profile name (filled in on the first successful connect).
       const data = {
         accountRole: body.accountRole,
-        displayName: body.displayName,
+        displayName: body.displayName ?? placeholderDisplayName(body.broker, maskClientCode(clientCode)),
+        displayNameSource: body.displayName ? ('USER' as const) : ('BROKER' as const),
+        brokerProfileName: null,
         automationEligible: body.accountRole === 'CHILD' ? body.automationEligible : false,
         encryptedCredentials,
         connectionStatus: body.broker === 'PAPER' ? ('CONNECTED' as const) : ('NOT_VERIFIED' as const),
@@ -93,16 +140,33 @@ export function accountRoutes(deps: ApiDeps) {
       const a = await owned(userId, req.params.id);
       const body = parse(updateAccountSchema, req.body);
       if (body.automationEligible && a.accountRole !== 'CHILD') throw new HttpError(422, 'NOT_CHILD', 'Only child accounts can be automation-eligible');
-      if (body.credentials && a.broker !== 'ANGEL_ONE') throw new HttpError(422, 'NO_CREDENTIALS', 'Paper accounts do not use credentials');
-      const { credentials, ...rest } = body;
+      // Fields left blank keep their stored value (merge), then the result is validated as a whole.
+      let mergedCredentials: Record<string, string | undefined> | undefined;
+      if (body.credentials) {
+        const stored = a.encryptedCredentials ? (({ clientCode: _c, ...rest }) => rest)(decryptCredentials(a, ecfg)) : {};
+        mergedCredentials = { ...stored, ...Object.fromEntries(Object.entries(body.credentials).filter(([, v]) => v != null && v !== '')) };
+      }
+      if (mergedCredentials) {
+        const problems = credentialProblems(a.broker, mergedCredentials);
+        if (problems.length) throw new HttpError(a.broker === 'PAPER' ? 422 : 400, a.broker === 'PAPER' ? 'NO_CREDENTIALS' : 'VALIDATION_ERROR', problems.join('; '), { credentials: problems });
+      }
+      const { credentials, useBrokerName, displayName, ...rest } = body;
+      const nameData = displayName
+        ? { displayName, displayNameSource: 'USER' as const }
+        : useBrokerName
+          ? { displayName: a.brokerProfileName ?? placeholderDisplayName(a.broker, maskClientCode(a.clientCode)), displayNameSource: 'BROKER' as const }
+          : {};
       const updated = await db.brokerAccount.update({
         where: { id: a.id },
         data: {
           ...rest,
-          ...(credentials ? { encryptedCredentials: encryptCredentials(credentials, ecfg), connectionStatus: 'NOT_VERIFIED' } : {}),
+          ...nameData,
+          ...(credentials && mergedCredentials ? { encryptedCredentials: encryptCredentials(mergedCredentials as typeof credentials, ecfg), connectionStatus: 'NOT_VERIFIED' } : {}),
         },
       });
-      await audit(db, { userId, action: 'account.updated', entityType: 'broker_account', entityId: a.id, metadata: { ...rest, credentialsChanged: !!credentials } });
+      // Changing credentials invalidates the stored session.
+      if (credentials) await db.brokerSession.deleteMany({ where: { accountId: a.id } });
+      await audit(db, { userId, action: 'account.updated', entityType: 'broker_account', entityId: a.id, metadata: { ...rest, ...(displayName ? { displayName } : {}), ...(useBrokerName ? { displayNameSource: 'BROKER' } : {}), credentialsChanged: !!credentials } });
       await notify(db, userId, 'account.updated', { accountId: a.id });
       res.json({ data: presentAccount(updated) });
     }),
@@ -112,16 +176,42 @@ export function accountRoutes(deps: ApiDeps) {
     const userId = uid(req);
     const a = await owned(userId, req.params.id);
     const body = parse(reconnectAccountSchema, req.body ?? {});
-    if (a.broker === 'ANGEL_ONE' && !a.encryptedCredentials) throw new HttpError(422, 'NO_CREDENTIALS', 'Add SmartAPI credentials first');
+    if (a.broker !== 'PAPER' && !a.encryptedCredentials) throw new HttpError(422, 'NO_CREDENTIALS', `Add your ${BROKER_INFO[a.broker].shortLabel} API credentials first`);
     const result = await connectAccount(db, brokers, ecfg, a, { totp: body.totp, actorUserId: userId });
     const fresh = await db.brokerAccount.findUniqueOrThrow({ where: { id: a.id } });
     if (!result.ok) {
-      throw new HttpError(result.error.code === 'TOTP_REQUIRED' ? 422 : 502, result.error.code === 'TOTP_REQUIRED' ? 'TOTP_REQUIRED' : 'BROKER_CONNECT_FAILED', result.error.message, { account: presentAccount(fresh) });
+      const code = result.error.code;
+      if (code === 'TOTP_REQUIRED') throw new HttpError(422, 'TOTP_REQUIRED', result.error.message, { account: presentAccount(fresh) });
+      if (code === 'OAUTH_REQUIRED') throw new HttpError(409, 'OAUTH_REQUIRED', result.error.message, { account: presentAccount(fresh) });
+      throw new HttpError(502, 'BROKER_CONNECT_FAILED', result.error.message, { account: presentAccount(fresh) });
     }
     res.json({ data: presentAccount(fresh) });
   });
   r.post('/:id/verify', connect);
   r.post('/:id/reconnect', connect);
+
+  /** Start a browser login (Zerodha / Upstox / Fyers). Returns the broker URL to open. */
+  r.post(
+    '/:id/oauth/start',
+    ah(async (req, res) => {
+      const userId = uid(req);
+      const a = await owned(userId, req.params.id);
+      if (BROKER_INFO[a.broker].authType !== 'OAUTH') throw new HttpError(422, 'NOT_OAUTH_BROKER', `${BROKER_INFO[a.broker].shortLabel} does not use browser login`);
+      if (!a.encryptedCredentials) throw new HttpError(422, 'NO_CREDENTIALS', 'Add the API key and secret first');
+      // Fail early with a clear message if stored credentials are incomplete.
+      const problems = credentialProblems(a.broker, (({ clientCode: _c, ...c }) => c)(decryptCredentials(a, ecfg)));
+      if (problems.length) throw new HttpError(422, 'NO_CREDENTIALS', problems.join('; '));
+      const redirectUri = redirectUriFor(deps.cfg, req, a.broker);
+      try {
+        const { url, expiresAt } = await startBrokerOAuth(db, brokers, ecfg, a, redirectUri);
+        await audit(db, { userId, action: 'account.oauth_started', entityType: 'broker_account', entityId: a.id, metadata: { broker: a.broker } });
+        res.json({ data: { url, redirectUri, expiresAt } });
+      } catch (e) {
+        if (e instanceof BrokerError) throw new HttpError(422, e.code ?? 'OAUTH_START_FAILED', e.message);
+        throw e;
+      }
+    }),
+  );
 
   r.post(
     '/:id/disconnect',

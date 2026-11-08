@@ -102,7 +102,7 @@ export function ActivateDialog({ config, open, onClose, onActivated }: { config:
                 )}
               >
                 <div className={cx('text-sm font-semibold', m === 'LIVE' ? 'text-rose-200' : 'text-amber-200')}>{m === 'PAPER' ? 'Paper (simulated)' : 'LIVE (real orders)'}</div>
-                <div className="mt-0.5 text-xs text-slate-400">{m === 'PAPER' ? 'Orders go to the internal paper simulator. No money moves.' : 'Real orders are placed in each child account via Angel One.'}</div>
+                <div className="mt-0.5 text-xs text-slate-400">{m === 'PAPER' ? 'Orders go to the internal paper simulator. No money moves.' : 'Real orders are placed in each child account through its own broker API.'}</div>
               </button>
             ))}
           </div>
@@ -111,13 +111,13 @@ export function ActivateDialog({ config, open, onClose, onActivated }: { config:
         {live && (
           <Callout tone="danger" title="Real money">
             Child orders will be placed automatically whenever the master account places, modifies or cancels an order — even when this browser is closed.
-            Orders are sent as LIMIT orders (market orders are converted with a price buffer). Angel One requires orders to originate from your registered static IP.
+            Orders are sent as LIMIT orders (market orders are converted with a price buffer). Brokers require API orders to originate from your registered static IP.
             Pausing later stops new copies but does <b>not</b> close positions.
           </Callout>
         )}
 
         {live && config.masterAccount.broker === 'PAPER' && (
-          <Callout tone="warn">The master of this configuration is a paper account. The server refuses LIVE activation for a paper master — use an Angel One master.</Callout>
+          <Callout tone="warn">The master of this configuration is a paper account. The server refuses LIVE activation for a paper master — use a real broker master.</Callout>
         )}
         {notice && <Callout tone="warn">{notice}</Callout>}
         <ErrorBanner error={error} />

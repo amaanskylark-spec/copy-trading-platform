@@ -7,6 +7,7 @@ import { errorHandler, ah } from './middleware/errors.js';
 import { requireAuth } from './middleware/auth.js';
 import { authRoutes } from './modules/auth/routes.js';
 import { accountRoutes } from './modules/accounts/routes.js';
+import { brokerAuthRoutes } from './modules/broker-auth/routes.js';
 import { groupRoutes } from './modules/groups/routes.js';
 import { configurationRoutes } from './modules/copy-configurations/routes.js';
 import { tradingDataRoutes } from './modules/orders/routes.js';
@@ -46,6 +47,7 @@ export function createApp(deps: ApiDeps) {
   );
 
   api.use('/auth', authRoutes(deps));
+  api.use('/broker-auth', brokerAuthRoutes(deps));
 
   const authed = express.Router();
   authed.use(requireAuth(deps.cfg.JWT_ACCESS_SECRET));

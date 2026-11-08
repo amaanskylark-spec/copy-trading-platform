@@ -53,7 +53,7 @@ export class MasterWatcher {
         this.baselined.delete(account.id); // re-baseline after reconnect
         continue;
       }
-      const interval = account.broker === 'PAPER' ? cfg.PAPER_MASTER_POLL_MS : cfg.ANGEL_MASTER_POLL_MS;
+      const interval = account.broker === 'PAPER' ? cfg.PAPER_MASTER_POLL_MS : account.broker === 'ANGEL_ONE' ? cfg.ANGEL_MASTER_POLL_MS : cfg.BROKER_MASTER_POLL_MS;
       if (!force && Date.now() - (this.lastPoll.get(account.id) ?? 0) < interval) continue;
       this.lastPoll.set(account.id, Date.now());
 

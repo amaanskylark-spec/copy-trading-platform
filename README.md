@@ -1,13 +1,13 @@
 # Copy Desk — personal copy-trading platform
 
-Copy Desk copies orders from **your own** Angel One master account to child accounts that you own or are authorised to operate. You choose the children through named groups, or by picking accounts individually.
+Copy Desk copies orders from **your own** master account (Angel One, Zerodha, Upstox, Fyers or Dhan) to child accounts at any of those brokers that you own or are authorised to operate. You choose the children through named groups, or by picking accounts individually.
 
 - **Automate** mode copies to every eligible account in scope. **Manual** mode copies only to the accounts you selected.
 - Recipients are resolved on the server. The engine is idempotent and never duplicates an order, even when groups overlap, events are retried or a worker restarts.
 - Every child order is tracked separately and mapped to its master order.
 - Kill switch, pause controls, risk limits, reconciliation and a full audit trail.
 
-> **Personal use only.** This is not an advisory, signal or managed-account service. It makes no regulatory or compliance claims. Before any live use, read the current Angel One SmartAPI terms and the SEBI/exchange rules for retail algorithmic trading, and confirm you are authorised for every child account. See [Live trading](#live-trading-off-by-default) and [Known limitations](#known-limitations).
+> **Personal use only.** This is not an advisory, signal or managed-account service. It makes no regulatory or compliance claims. Before any live use, read the current API terms of each broker you use and the SEBI/exchange rules for retail algorithmic trading, and confirm you are authorised for every child account. See [Live trading](#live-trading-off-by-default) and [Known limitations](#known-limitations).
 
 **Setting up? Start with [the complete setup guide](docs/DATABASE_AND_ACCOUNTS_SETUP.md)**: database (local PostgreSQL or Supabase), your login, broker accounts, groups, configurations, backups and troubleshooting.
 
@@ -23,7 +23,7 @@ Further documents: [Repository inspection](docs/REPOSITORY_INSPECTION.md) · [Ar
 | API | Node 20, Express (`/api/v1`), Socket.IO, JWT + bcrypt, zod, Winston, Helmet |
 | Worker | Separate always-on Node process: ingestion, event processing, execution, reconciliation, alerts, risk snapshots, heartbeat |
 | Data | PostgreSQL 14+ with Prisma. The database also holds the durable task queue (`SKIP LOCKED` + leases); there is no Redis. |
-| Broker | `BrokerAdapter` interface: Angel One SmartAPI adapter, plus a PAPER simulator for testing |
+| Broker | `BrokerAdapter` interface: Angel One (SmartAPI), Zerodha (Kite Connect v3), Upstox (v2/v3), Fyers (API v3) and Dhan (DhanHQ v2) adapters, a shared instrument directory for cross-broker copies, plus a PAPER simulator |
 | Deploy | VPS behind Nginx (HTTPS), run by systemd or PM2 |
 
 ```
@@ -32,7 +32,7 @@ apps/api        REST + Socket.IO
 apps/worker     always-on worker process
 packages/shared         enums, zod schemas, state machine, quantity maths (browser-safe)
 packages/database       Prisma schema, migrations, demo seed
-packages/broker-adapter Angel One + paper adapters
+packages/broker-adapter Broker adapters (Angel One, Zerodha, Upstox, Fyers, Dhan, paper), instrument directory
 packages/engine         all trading logic (shared by API, worker and tests)
 infra/          nginx, systemd, PM2, deploy / backup / restore scripts
 tests/          unit, integration, failure-recovery, e2e
@@ -106,6 +106,10 @@ All variables are listed with comments in [`.env.example`](.env.example). For pr
 | `UNKNOWN_RECONCILE_GRACE_SECONDS`, `MAX_TASK_ATTEMPTS` | `60`, `3` | Control how UNKNOWN orders are reconciled. |
 | `ANGEL_CLIENT_PUBLIC_IP` | — | Your **registered static IP**. Angel One requires one for API orders since 1 April 2026. |
 | `ANGEL_MAX_ORDERS_PER_SECOND` | `8` | Token bucket per API key, below Angel's limit of about 9 per second. |
+| `PUBLIC_BASE_URL` | derived from request | Public origin, e.g. `https://copy.example.com`. Browser-login redirect URLs for Zerodha/Upstox/Fyers are `<PUBLIC_BASE_URL>/api/v1/broker-auth/callback/<broker>`. |
+| `BROKER_MAX_ORDERS_PER_SECOND` | `8` | Token bucket per API key for Zerodha, Upstox, Fyers and Dhan. |
+| `BROKER_MASTER_POLL_MS` | `3000` | Order-book polling interval for non-Angel masters. |
+| `INSTRUMENT_MASTERS_ENABLED` / `INSTRUMENT_REFRESH_HOURS` | `true` / `12` | Download the brokers' public instrument files for cross-broker symbol mapping. |
 | `RISK_SNAPSHOT_SECONDS` | `60` | How often broker positions are read for the daily-loss limit. |
 | `WEB_DIST_DIR` | unset | Development only: the API also serves the built SPA on its own port (see Local setup). |
 | `FRAME_ANCESTORS` | unset (same-origin only) | Development only: origins allowed to show the app in a frame (CSP `frame-ancestors`). Never set it in production. |
@@ -122,9 +126,10 @@ Everything runs against the PAPER simulator or a mock SmartAPI server. **No test
 
 | Suite | Covers |
 |---|---|
-| `tests/unit` | Quantity rules, state machine, error classification, order building, security helpers, the Angel adapter against a mock SmartAPI |
+| `tests/unit` | Quantity rules, state machine, error classification, order building, security helpers, the Angel adapter against a mock SmartAPI, the Zerodha/Upstox/Fyers/Dhan adapters, instrument mapping and broker metadata against mock servers |
 | `tests/integration/copy-engine.test.ts` | Deduplication, overlapping groups, Manual and Automate scopes, disabled or disconnected accounts, risk, rejections, partial fills / modify / cancel, expired credentials, rate limiting, configuration changes after acceptance |
 | `tests/integration/api.test.ts` | Auth, secret handling, groups, cross-user isolation, mode-switch races, kill switch, LIVE safeguards |
+| `tests/integration/multi-broker-accounts.test.ts` | Display name from the broker vs user-set names, Dhan PIN+TOTP connect, client-code mismatch, Zerodha browser login with single-use hashed state (replay, forgery, cross-user) |
 | `tests/integration/risk-snapshots.test.ts` | Daily-loss limit from position snapshots |
 | `tests/integration/web-static.test.ts` | Optional same-origin SPA hosting, frame-embedding and CSP headers |
 | `tests/failure-recovery` | Unknown order status, worker crash and restart, database outage, expired leases, concurrent workers |
@@ -223,6 +228,10 @@ Recommended first run (spec §14, Phase 7):
 
 ## Known limitations
 
+- **The Zerodha, Upstox, Fyers and Dhan adapters have only been tested against mock servers** built from their public documentation (October 2026). Verify each with one small LIVE order before relying on it.
+- **Cross-broker copies** match instruments by exchange token using each broker's public instrument file. Only NSE, BSE, NFO and BFO are supported across brokers; anything that can't be mapped is rejected for that child (never guessed).
+- **Zerodha, Upstox and Fyers require a browser login every trading day** (broker rule: no password/TOTP login for apps). Fyers can renew for ~15 days with a stored PIN. Masters at these brokers stop being watched once their session expires, so log in before market open.
+- **Master orders at Zerodha/Upstox/Fyers/Dhan are detected by order-book polling** (`BROKER_MASTER_POLL_MS`, default 3 s), not a push stream, so copies can lag the master by up to that interval.
 - **The Angel One adapter has only been tested against a mock SmartAPI.** No real credentials or static IP were available while building it. Endpoints, payloads and error codes follow the public documentation as of October 2026. Check them, and run Phase 7, before trusting it with money.
 - **Static IP:** Angel One maps one static IP to one client. It can be shared only within a SEBI-defined family, on written request. Several children on one server may therefore need broker approval or separate IPs. This is an operational constraint, not something the code can solve.
 - **No broker postback endpoint.** Angel does not document an authentication scheme for postbacks, so V1 uses the order-update WebSocket plus order-book polling.

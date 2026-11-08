@@ -31,6 +31,16 @@ enum UserRole {
 enum Broker {
   ANGEL_ONE
   PAPER
+  ZERODHA
+  UPSTOX
+  FYERS
+  DHAN
+}
+
+/// USER = typed by the user, never overwritten. BROKER = follows the broker profile name.
+enum DisplayNameSource {
+  USER
+  BROKER
 }
 
 enum AccountRole {
@@ -191,6 +201,9 @@ model BrokerAccount {
   accountRole          AccountRole      @map("account_role")
   clientCode           String           @map("client_code")
   displayName          String           @map("display_name")
+  displayNameSource    DisplayNameSource @default(USER) @map("display_name_source")
+  /// Account holder name as last reported by the broker profile (informational).
+  brokerProfileName    String?          @map("broker_profile_name")
   /// AES-256-GCM ciphertext (base64 envelope) of the broker credential JSON. Never plaintext.
   encryptedCredentials String?          @map("encrypted_credentials")
   connectionStatus     ConnectionStatus @default(NOT_VERIFIED) @map("connection_status")
@@ -216,6 +229,7 @@ model BrokerAccount {
 
   user               User                        @relation(fields: [userId], references: [id], onDelete: Restrict)
   session            BrokerSession?
+  authStates         BrokerAuthState[]
   memberships        CopyGroupMember[]
   masterOfGroups     CopyGroup[]                 @relation("GroupMaster")
   masterOfConfigs    CopyConfiguration[]         @relation("ConfigMaster")
@@ -228,6 +242,24 @@ model BrokerAccount {
   @@unique([userId, broker, clientCode])
   @@index([userId, accountRole])
   @@map("broker_accounts")
+}
+
+/// One-time OAuth `state` for broker logins (Zerodha / Upstox / Fyers). Only the SHA-256 hash is
+/// stored; the state is single-use and expires after a few minutes (CSRF / replay protection).
+model BrokerAuthState {
+  id        String    @id @default(uuid()) @db.Uuid
+  stateHash String    @unique @map("state_hash")
+  userId    String    @map("user_id") @db.Uuid
+  accountId String    @map("account_id") @db.Uuid
+  broker    Broker
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  account BrokerAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([accountId])
+  @@map("broker_auth_states")
 }
 
 model BrokerSession {

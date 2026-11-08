@@ -80,6 +80,7 @@ export interface PaperFaults {
 export class PaperBrokerAdapter implements BrokerAdapter {
   readonly broker = 'PAPER' as const;
   readonly supportsLive = false;
+  readonly authType = 'NONE' as const;
   readonly faults = new Map<string, PaperFaults>();
   private seq = 0;
 

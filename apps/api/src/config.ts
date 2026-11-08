@@ -17,6 +17,17 @@ const schema = z.object({
   WEB_DIST_DIR: z.string().trim().optional().transform((v) => v || undefined),
   /** Optional: origins allowed to embed the app in a frame (CSP frame-ancestors), e.g. a dev preview host. Unset = same-origin only. */
   FRAME_ANCESTORS: z.string().trim().optional().transform((v) => v || undefined),
+  /**
+   * Public URL of this app as seen by the user's browser, e.g. https://copy.example.com. Broker login
+   * redirect URLs (Zerodha/Upstox/Fyers) are built from it and must be registered on each broker app.
+   * Unset = derived from the request (fine for local use).
+   */
+  PUBLIC_BASE_URL: z
+    .string()
+    .trim()
+    .optional()
+    .transform((v) => (v ? v.replace(/\/+$/, '') : undefined))
+    .refine((v) => !v || /^https?:\/\/[^/]+$/.test(v), 'PUBLIC_BASE_URL must be an origin like https://copy.example.com (no path)'),
 });
 
 export type ApiConfig = z.infer<typeof schema>;

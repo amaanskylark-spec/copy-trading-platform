@@ -304,7 +304,7 @@ function PolicySettings({ config, onSaved }: { config: Configuration; onSaved: (
             <option value="ON_MASTER_FILLED">Master order filled</option>
           </Select>
         </Field>
-        <Field label="Master MARKET orders" hint="Angel One recommends LIMIT orders for API trading.">
+        <Field label="Master MARKET orders" hint="Exchanges disallow MARKET orders from algos; LIMIT orders are recommended.">
           <Select value={f.marketOrderPolicy} onChange={(e) => setF({ ...f, marketOrderPolicy: e.target.value as Configuration['marketOrderPolicy'] })}>
             <option value="CONVERT_TO_LIMIT">Convert to LIMIT with buffer</option>
             <option value="BLOCK">Do not copy</option>

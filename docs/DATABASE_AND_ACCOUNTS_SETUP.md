@@ -8,7 +8,7 @@ This one document takes you from an empty machine to a working copy setup:
 | [2A. Database: local PostgreSQL](#part-2a--database-option-a-local-postgresql) | One command on your laptop or VPS | 5 min |
 | [2B. Database: Supabase](#part-2b--database-option-b-supabase) | Hosted PostgreSQL, locked down | 20 min |
 | [3. Start the app and create your login](#part-3--start-the-app-and-create-your-login) | Sign in for the first time | 5 min |
-| [4. Add broker accounts](#part-4--add-broker-accounts) | Master and child accounts (paper or Angel One) | 10 min per account |
+| [4. Add broker accounts](#part-4--add-broker-accounts) | Master and child accounts: paper, Angel One, Zerodha, Upstox, Fyers, Dhan | 10 min per account |
 | [5. Set child account rules](#part-5--set-rules-for-each-child-account) | Quantity, limits, eligibility | 5 min |
 | [6. Create groups](#part-6--create-groups) | e.g. *My Family*, *Plan 1*, *Plan 2* | 5 min |
 | [7. Create a copy configuration and test it](#part-7--create-a-copy-configuration-and-test-it-in-paper) | Choose recipients, activate in PAPER, test | 10 min |
@@ -18,7 +18,7 @@ This one document takes you from an empty machine to a working copy setup:
 | [Appendix A: do it all through the API](#appendix-a--do-everything-through-the-api) | One script, or curl commands | — |
 | [Appendix B: what is stored where](#appendix-b--what-is-stored-in-the-database) | Tables and how they connect | — |
 
-> **Safety first.** Everything in this guide runs in **PAPER** (simulated) mode. Live trading stays off (`LIVE_TRADING_ALLOWED=false`) until you deliberately enable it. Adding and verifying Angel One accounts **does not place orders**. See README → *Live trading* only after Part 7 works in paper mode.
+> **Safety first.** Everything in this guide runs in **PAPER** (simulated) mode. Live trading stays off (`LIVE_TRADING_ALLOWED=false`) until you deliberately enable it. Adding and connecting broker accounts **does not place orders**. See README → *Live trading* only after Part 7 works in paper mode.
 
 ---
 
@@ -59,7 +59,7 @@ node -e "console.log('CREDENTIALS_ENCRYPTION_KEY=' + require('crypto').randomByt
 | `DATABASE_URL` | The main database | Set in Part 2A or 2B |
 | `TEST_DATABASE_URL` | A separate database **only for automated tests** | Tests **erase** it. Always point it at a local throwaway DB, never Supabase or production |
 | `JWT_ACCESS_SECRET` | Signs login tokens | 32+ characters |
-| `CREDENTIALS_ENCRYPTION_KEY` | Encrypts Angel One API keys, PINs and TOTP secrets in the database (AES-256-GCM) | **Back it up in a password manager.** If you lose or change it, stored broker credentials can't be decrypted and you must re-enter them for every account. It is *not* included in database backups |
+| `CREDENTIALS_ENCRYPTION_KEY` | Encrypts broker API keys/secrets, PINs, TOTP secrets and session tokens in the database (AES-256-GCM) | **Back it up in a password manager.** If you lose or change it, stored broker credentials can't be decrypted and you must re-enter them for every account. It is *not* included in database backups |
 | `LIVE_TRADING_ALLOWED` | Server-wide master switch for real orders | Keep it `false` during setup |
 | `ALLOW_REGISTRATION` | Whether new logins can be created | Set it to `false` after you've created yours (Part 3) |
 
@@ -265,7 +265,7 @@ ANGEL_MAC_ADDRESS=aa:bb:cc:dd:ee:ff     # the server's MAC address
 | Broker | **Angel One (SmartAPI)** |
 | Role | Master or Child |
 | Client code | Your Angel One client ID |
-| Display name | e.g. *Brother (Angel)* |
+| Display name (optional) | Leave empty to use the name from Angel One (see 4.5), or type e.g. *Brother (Angel)* |
 | SmartAPI key | The API key from step 2 |
 | PIN / MPIN | Your MPIN |
 | TOTP secret (optional) | The secret key from step 3 (recommended) |
@@ -281,7 +281,57 @@ Verifying only logs in; it never places an order.
 
 **How credentials are stored:**
 - They are encrypted with `CREDENTIALS_ENCRYPTION_KEY` and **never sent back to the browser**. The API reports only whether credentials exist (`hasCredentials`) and shows a masked client code such as `A1•••67`.
-- To change them, use **Settings → Replace SmartAPI credentials**. The account then needs verifying again.
+- To change them, use **Settings → Replace … API credentials**. Fields you leave blank keep their stored value. The account then needs connecting again.
+
+### 4.3 Zerodha, Upstox and Fyers (log in on the broker's page)
+
+These three brokers don't let an app log in with your password. Instead you click **Login with …** in Copy Desk, sign in on the broker's own page (password, TOTP — Copy Desk never sees them), and the broker sends you back with a one-time code that Copy Desk exchanges for the day's session.
+
+**One-time setup per account** (master and every child — each client needs its own API app):
+
+| | Zerodha (Kite Connect) | Upstox | Fyers |
+|---|---|---|---|
+| Create the app at | `developers.kite.trade` | `account.upstox.com/developer/apps` | `myapi.fyers.in/dashboard` |
+| You get | API key + API secret | API key + API secret | App ID (looks like `XXXXXXXX-100`) + secret |
+| Client code to enter | Kite user ID, e.g. `AB1234` | Upstox UCC, e.g. `7AB123` | Fyers ID, e.g. `XA12345` |
+| Session lasts until | ~6:00 AM next day | ~3:30 AM next day | ~6:30 AM next day; **renewable for ~15 days** without the browser if you store your 4-digit PIN |
+
+When creating the app:
+1. **Redirect URL** — paste the exact URL shown in Copy Desk's *Add account* dialog. It is
+   `https://<your-domain>/api/v1/broker-auth/callback/zerodha` (or `/upstox`, `/fyers`). Set `PUBLIC_BASE_URL=https://<your-domain>` in `.env` so this URL is stable; it must be **HTTPS** in production (`http://localhost:4000/…` works for local testing where the broker allows it).
+2. **Static IP** — enter your server's static public IPv4 (mandatory for API orders since 1 April 2026, same family-sharing rules as Angel One).
+3. Check the broker's current API pricing/plan on its developer site; this app doesn't change it.
+
+**Add the account in Copy Desk:** Accounts → Add account → pick the broker → client code → API key + secret (Fyers: optional PIN for renewals) → leave **Display name** empty to take the name from the broker → **Add account**.
+
+**Connect (each trading day):** on the account row click **Connect → Login with Zerodha/Upstox/Fyers**. A new tab opens on the broker's login page; after you sign in it returns to `/accounts` and shows *"Broker login complete"*. The status becomes **Connected** and the display name fills in.
+- The login link is single-use and expires after 10 minutes. The server stores only a SHA-256 hash of it, tied to your user and that account.
+- If you sign in to a **different** broker account than the client code you added, Copy Desk refuses it (*"You logged in to a different Zerodha account…"*).
+- Fyers with a stored PIN: **Renew session** extends the session without the browser until the refresh token expires (~15 days).
+
+### 4.4 Dhan (PIN + TOTP, like Angel One)
+
+1. On `web.dhan.co` → **My Profile → DhanHQ Trading APIs**: set your **static IP**, and enable **TOTP** for API login (save the secret shown with the QR code).
+2. Add the account: Broker **Dhan (DhanHQ)**, client code = your **Dhan Client ID** (10 digits), **PIN** = your Dhan login PIN, **TOTP secret** = the secret from step 1 (optional but recommended).
+3. **Connect & verify**. With a stored TOTP secret the daily reconnect needs no typing; without it, type the 6-digit code. Sessions last 24 hours.
+4. Alternative: instead of PIN/TOTP paste a 24-hour **access token** generated on the same Dhan page. You must paste a new one every day.
+
+Dhan returns the account holder's name with the token, so the display name fills in on connect.
+
+### 4.5 Display names — automatic from the broker, or your own
+
+- **Leave Display name empty** when adding a real broker account → it shows a temporary name (e.g. *Zerodha AB••34*) and, on the first successful connect, takes the **account holder's name from the broker** (Angel One/Zerodha/Upstox/Fyers profile, Dhan token response). It keeps following the broker name on later connects. The table shows *"name from broker"* under it.
+- **Type a name** (when adding, or later in **Settings**) → that name is **yours and is never overwritten** by the broker. The broker's name is still recorded and shown in the Connection dialog.
+- **Switch back:** Settings → **Use name from <broker>**.
+
+### 4.6 Copying between different brokers
+
+A master at one broker can be copied to children at any other supported broker (e.g. Zerodha master → Angel One, Upstox and Dhan children).
+- Instruments are matched by **exchange + exchange token** (the same number at every broker). Copy Desk downloads each broker's public instrument file (cached 12 h, `INSTRUMENT_REFRESH_HOURS`) to find the child broker's symbol. Dhan uses the exchange token directly.
+- Supported in this version: **NSE, BSE, NFO, BFO** (equity and equity/index F&O). MCX and currency copies across brokers are **refused** (copy task REJECTED with `UNSUPPORTED_EXCHANGE`), never guessed.
+- If an instrument can't be found at the child broker, that child's copy is **REJECTED** (`INSTRUMENT_NOT_FOUND`) and nothing is sent; other children are unaffected.
+- Products map as: Intraday → MIS / I / INTRADAY; Delivery → CNC / D / CNC; Carry-forward (F&O) → NRML / D / MARGIN. Order types: LIMIT, MARKET (converted to LIMIT by default), SL, SL-M.
+- Live behaviour against the real Zerodha, Upstox, Fyers and Dhan APIs is **untested**: the adapters are verified against documented request/response formats with mock servers only. Run in PAPER first, then try LIVE with one small order per broker.
 
 **Rules the server enforces:**
 - the same client code can't be added twice;
@@ -446,8 +496,14 @@ BACKUP_SCHEMA=public DATABASE_URL="<session-pooler-url>" ./infra/deployment/back
 | `password authentication failed` | Wrong password, or special characters not URL-encoded | Re-copy it; encode `@` as `%40`, `#` as `%23`, etc. |
 | `REGISTRATION_DISABLED` | `ALLOW_REGISTRATION=false` | Set it to `true` temporarily, create the login, then set it back |
 | `ACCOUNT_EXISTS` | That client code is already added for this broker | Edit the existing account instead |
-| `VALIDATION_ERROR` → "Angel One credentials are required" | Angel One account added without key and PIN | Fill in **SmartAPI key** and **PIN / MPIN** |
-| `TOTP_REQUIRED` on Connect | No TOTP secret stored | Type the 6-digit code, or store the secret via **Settings → Replace SmartAPI credentials** |
+| `VALIDATION_ERROR` → "… is required" | Missing broker credentials (Angel: key + PIN; Zerodha/Upstox/Fyers: key + secret; Dhan: PIN or access token) | Fill in the fields the dialog marks as required |
+| `OAUTH_REQUIRED` on Connect | Zerodha / Upstox / Fyers need a browser login | Click **Login with …** in the Connection dialog |
+| Broker page says *invalid redirect URL* / *redirect_uri mismatch* | The redirect URL in the broker app differs from Copy Desk's | Copy it exactly from the Add-account dialog (or `GET /api/v1/accounts/broker-auth-info`); set `PUBLIC_BASE_URL` |
+| Back on Accounts with *"login link has expired or was already used"* | The login took over 10 minutes, or the page was reloaded | Click **Login with …** again |
+| *"You logged in to a different … account"* | Signed in to another client ID at the broker | Log out at the broker, sign in with the client code you added |
+| Copy REJECTED `INSTRUMENT_NOT_FOUND` / `INSTRUMENT_MASTER_MISSING` | Cross-broker copy and the instrument isn't in the child broker's file, or the file couldn't be downloaded | Check the worker can reach the broker's public instrument URLs; check `INSTRUMENT_MASTERS_ENABLED=true` |
+| Copy REJECTED `UNSUPPORTED_EXCHANGE` | MCX / currency copy across brokers | Not supported in this version |
+| `TOTP_REQUIRED` on Connect | No TOTP secret stored (Angel One / Dhan) | Type the 6-digit code, or store the secret via **Settings → Replace … API credentials** |
 | `BROKER_CONNECT_FAILED` "Invalid totp and client combination" | Wrong client code, MPIN or TOTP secret, or the server clock is off | Re-check the client code and secret, and sync the server clock (`timedatectl set-ntp true`) |
 | Orders rejected for IP reasons | The order didn't come from the registered static IP | Run the worker on the server whose IP is registered in the SmartAPI app, and set `ANGEL_CLIENT_PUBLIC_IP` |
 | Child shows **excluded** in the preview | It is disabled, disconnected, blocked, not opted in, or over a limit | The preview shows the reason; fix it in Accounts, Groups or Risk |
@@ -505,6 +561,20 @@ curl -s "${H[@]}" -X POST $API/accounts -d '{
 curl -s "${H[@]}" -X POST $API/accounts/<accountId>/verify -d '{}'                 # with a stored TOTP secret
 curl -s "${H[@]}" -X POST $API/accounts/<accountId>/verify -d '{"totp":"123456"}'  # without one
 
+# Dhan child, no display name → takes the holder's name from Dhan on connect
+curl -s "${H[@]}" -X POST $API/accounts -d '{"broker":"DHAN","accountRole":"CHILD","clientCode":"1100001234",
+  "credentials":{"pin":"<dhan-login-pin>","totpSecret":"<base32-secret>"}}'
+
+# Zerodha child (Upstox/Fyers identical apart from the broker name)
+curl -s "${H[@]}" -X POST $API/accounts -d '{"broker":"ZERODHA","accountRole":"CHILD","clientCode":"AB1234",
+  "credentials":{"apiKey":"<kite-api-key>","apiSecret":"<kite-api-secret>"}}'
+curl -s "${H[@]}" $API/accounts/broker-auth-info                     # redirect URLs to register
+curl -s "${H[@]}" -X POST $API/accounts/<accountId>/oauth/start      # → {url}: open it in the browser and log in
+
+# Names: pin your own / go back to the broker's
+curl -s "${H[@]}" -X PATCH $API/accounts/<accountId> -d '{"displayName":"Dad"}'
+curl -s "${H[@]}" -X PATCH $API/accounts/<accountId> -d '{"useBrokerName":true}'
+
 # Child rules
 curl -s "${H[@]}" -X PATCH $API/accounts/<childId> -d '{"maxOrderQuantity":50,"maxDailyLoss":5000,"copyEnabled":true}'
 
@@ -540,7 +610,7 @@ curl -s "${H[@]}" -X POST $API/trading/kill-switch -d '{"active":false,"password
 | Area | Tables |
 |---|---|
 | Login | `users`, `refresh_tokens` (hashed, rotated) |
-| Accounts | `broker_accounts` (encrypted credentials, limits, overrides), `broker_sessions` (encrypted daily sessions) |
+| Accounts | `broker_accounts` (encrypted credentials, limits, overrides, `display_name_source` USER/BROKER, `broker_profile_name`), `broker_sessions` (encrypted daily sessions), `broker_auth_states` (hashed single-use browser-login states, 10 min) |
 | Groups | `copy_groups`, `copy_group_members` (per-member overrides) |
 | Configurations | `copy_configurations`, `copy_configuration_groups`, `copy_configuration_accounts` |
 | Copy pipeline | `master_order_updates` (raw observations), `copy_events` (one per master order event), `copy_tasks` (one per child per event, unique), `task_transitions` (every status change) |

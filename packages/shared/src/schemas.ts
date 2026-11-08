@@ -11,6 +11,7 @@ import {
   TRADING_MODES,
   ORDER_SIDES,
 } from './enums.js';
+import { credentialProblems } from './brokers.js';
 
 const uuid = z.string().uuid();
 const positiveInt = z.coerce.number().int().positive();
@@ -37,10 +38,23 @@ export const loginSchema = z.object({
 
 // ─── Accounts ───
 
-export const angelCredentialsSchema = z.object({
-  apiKey: z.string().trim().min(4).max(128),
-  /** Trading PIN / MPIN used by loginByPassword. */
-  pin: z.string().trim().min(4).max(16),
+const optSecret = (max: number) =>
+  z
+    .string()
+    .trim()
+    .max(max)
+    .optional()
+    .or(z.literal('').transform(() => undefined));
+
+/**
+ * Union of every credential field any broker uses. Which fields are required depends on the broker
+ * and is enforced by `credentialProblems()` (see brokers.ts) so the UI and API share one rule set.
+ */
+export const brokerCredentialsSchema = z.object({
+  apiKey: optSecret(128),
+  apiSecret: optSecret(256),
+  /** Angel: trading PIN/MPIN. Dhan: login PIN. Fyers: PIN used to redeem the refresh token. */
+  pin: optSecret(16),
   /** Optional base32 TOTP secret. If omitted, a TOTP must be entered on every (daily) connect. */
   totpSecret: z
     .string()
@@ -49,40 +63,56 @@ export const angelCredentialsSchema = z.object({
     .max(128)
     .optional()
     .or(z.literal('').transform(() => undefined)),
+  /** Dhan only: a pasted 24-hour access token (alternative to PIN + TOTP). */
+  accessToken: optSecret(4096),
 });
+
+const optionalName = z
+  .string()
+  .trim()
+  .max(80)
+  .optional()
+  .nullable()
+  .transform((v) => (v ? v : undefined));
 
 export const createAccountSchema = z
   .object({
     broker: z.enum(BROKERS),
     accountRole: z.enum(ACCOUNT_ROLES),
     clientCode: z.string().trim().min(2).max(32).regex(/^[A-Za-z0-9_-]+$/),
-    displayName: z.string().trim().min(1).max(80),
+    /** Optional. When omitted the name is taken from the broker profile on first connect. */
+    displayName: optionalName,
     automationEligible: z.boolean().optional().default(false),
-    credentials: angelCredentialsSchema.optional(),
+    credentials: brokerCredentialsSchema.optional(),
   })
   .superRefine((v, ctx) => {
-    if (v.broker === 'ANGEL_ONE' && !v.credentials) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['credentials'], message: 'Angel One credentials are required' });
+    for (const message of credentialProblems(v.broker, v.credentials)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['credentials'], message });
     }
   });
 
-export const updateAccountSchema = z.object({
-  displayName: z.string().trim().min(1).max(80).optional(),
-  copyEnabled: z.boolean().optional(),
-  automationEligible: z.boolean().optional(),
-  blocked: z.boolean().optional(),
-  blockedReason: z.string().trim().max(200).nullable().optional(),
-  quantityModeOverride: z.enum(QUANTITY_MODES).nullable().optional(),
-  multiplierOverride: positiveDecimal.nullable().optional(),
-  fixedQuantityOverride: positiveInt.nullable().optional(),
-  maxOrderQuantity: positiveInt.nullable().optional(),
-  maxOpenExposure: money.nullable().optional(),
-  maxDailyLoss: money.nullable().optional(),
-  credentials: angelCredentialsSchema.optional(),
-});
+export const updateAccountSchema = z
+  .object({
+    /** Setting a name pins it (source USER): broker profile names never overwrite it. */
+    displayName: z.string().trim().min(1).max(80).optional(),
+    /** Switch back to the name from the broker profile (source BROKER). */
+    useBrokerName: z.literal(true).optional(),
+    copyEnabled: z.boolean().optional(),
+    automationEligible: z.boolean().optional(),
+    blocked: z.boolean().optional(),
+    blockedReason: z.string().trim().max(200).nullable().optional(),
+    quantityModeOverride: z.enum(QUANTITY_MODES).nullable().optional(),
+    multiplierOverride: positiveDecimal.nullable().optional(),
+    fixedQuantityOverride: positiveInt.nullable().optional(),
+    maxOrderQuantity: positiveInt.nullable().optional(),
+    maxOpenExposure: money.nullable().optional(),
+    maxDailyLoss: money.nullable().optional(),
+    credentials: brokerCredentialsSchema.optional(),
+  })
+  .refine((v) => !(v.displayName && v.useBrokerName), { message: 'Send either displayName or useBrokerName, not both', path: ['useBrokerName'] });
 
 export const reconnectAccountSchema = z.object({
-  /** One-time TOTP code, required when no TOTP secret is stored. */
+  /** One-time TOTP code, required when no TOTP secret is stored (Angel One, Dhan). */
   totp: z.string().regex(/^\d{6}$/).optional(),
 });
 

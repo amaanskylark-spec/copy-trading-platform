@@ -1,4 +1,4 @@
-import { EXCLUSION_REASON_LABEL } from '@ct/shared';
+import { EXCLUSION_REASON_LABEL, BROKER_INFO } from '@ct/shared';
 import type { Preview, RecipientEntry } from '../lib/types';
 import { RULE_SOURCE_LABEL, ruleLabel } from '../lib/format';
 import { Badge, Callout, ConnectionBadge, cx, Table, Td, Th } from './ui';
@@ -71,7 +71,7 @@ export function RecipientTable({ preview, compact }: { preview: Preview; compact
             <Td>
               <div className="font-medium">{r.displayName}</div>
               <div className="font-mono text-[11px] text-slate-500">
-                {r.clientCodeMasked} · {r.broker === 'PAPER' ? 'Paper' : 'Angel One'}
+                {r.clientCodeMasked} · {BROKER_INFO[r.broker].shortLabel}
               </div>
             </Td>
             {!compact && (

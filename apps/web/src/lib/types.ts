@@ -1,12 +1,16 @@
-import type { ConnectionStatus, RecipientPreview, TaskStatus } from '@ct/shared';
+import type { BrokerAuthType, BrokerName, ConnectionStatus, RecipientPreview, TaskStatus } from '@ct/shared';
 export type { RecipientPreview, RecipientEntry, TaskStatus, ConnectionStatus } from '@ct/shared';
 
 export interface Account {
   id: string;
-  broker: 'ANGEL_ONE' | 'PAPER';
+  broker: BrokerName;
   accountRole: 'MASTER' | 'CHILD';
   clientCodeMasked: string;
   displayName: string;
+  /** USER = typed by you (never overwritten); BROKER = follows the broker profile name. */
+  displayNameSource: 'USER' | 'BROKER';
+  brokerProfileName: string | null;
+  authType: BrokerAuthType;
   connectionStatus: ConnectionStatus;
   connectionMessage: string | null;
   copyEnabled: boolean;
@@ -280,4 +284,10 @@ export interface PositionsBlock {
   source: string;
   positions: Array<{ symbol: string; exchange: string; productType: string | null; netQuantity: number; averagePrice?: number | null; pnl?: number | null }>;
   error: string | null;
+}
+
+export interface BrokerAuthInfo {
+  publicBaseUrl: string;
+  publicBaseUrlConfigured: boolean;
+  redirectUris: Partial<Record<BrokerName, string>>;
 }

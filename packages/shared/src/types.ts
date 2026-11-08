@@ -39,6 +39,10 @@ export interface NormalizedOrder {
   orderTag?: string | null;
   rejectionReason?: string | null;
   updatedAt?: string | null;
+  /** Broker that produced this order (set by the adapter). Lets child adapters translate instruments. */
+  sourceBroker?: BrokerName | null;
+  /** Broker-native instrument id (Zerodha tradingsymbol, Upstox instrument_key, Fyers ticker, Dhan securityId). */
+  brokerSymbol?: string | null;
 }
 
 /** What the engine asks an adapter to place. */
@@ -56,6 +60,13 @@ export interface PlaceOrderRequest {
   quantity: number;
   /** Deterministic idempotency/reconciliation tag (≤ 20 chars). */
   orderTag: string;
+  /**
+   * Broker of the MASTER order this copy came from. `symbol`/`symbolToken` use the canonical
+   * vocabulary (exchange NSE/BSE/NFO/BFO + exchange token); when the child is at another broker the
+   * adapter resolves its own instrument id from the broker instrument master.
+   */
+  sourceBroker?: BrokerName | null;
+  brokerSymbol?: string | null;
 }
 
 export interface ModifyOrderRequest {
@@ -70,6 +81,8 @@ export interface ModifyOrderRequest {
   price?: number | null;
   triggerPrice?: number | null;
   quantity: number;
+  sourceBroker?: BrokerName | null;
+  brokerSymbol?: string | null;
 }
 
 export interface CancelOrderRequest {

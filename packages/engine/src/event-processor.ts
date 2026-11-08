@@ -71,6 +71,9 @@ export function buildChildRequest(
       triggerPrice,
       quantity,
       orderTag,
+      // Lets the child adapter translate the instrument when it is at a different broker.
+      sourceBroker: master.sourceBroker ?? null,
+      brokerSymbol: master.brokerSymbol ?? null,
     },
   };
 }
@@ -291,6 +294,8 @@ async function processFollowUp(
         productType: placeReq.productType,
         variety: placeReq.variety,
         duration: placeReq.duration,
+        sourceBroker: placeReq.sourceBroker ?? null,
+        brokerSymbol: placeReq.brokerSymbol ?? null,
       };
     }
     await createTask(tx, {

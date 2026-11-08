@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { api, type ApiError } from '../lib/api';
 import { useAction, useResource } from '../lib/hooks';
-import type { Account } from '../lib/types';
+import type { Account, BrokerAuthInfo } from '../lib/types';
+import { BROKER_INFO, credentialProblems, type BrokerName, type CredentialField } from '@ct/shared';
 import { fmtAgo, fmtNum } from '../lib/format';
 import { Badge, Button, Callout, Checkbox, ConnectionBadge, EmptyState, ErrorBanner, Field, Input, Loading, Modal, PageHeader, Select, ServerSwitch, Table, Tabs, Td, Th, useToast } from '../components/ui';
 
@@ -17,6 +18,17 @@ export function AccountsPage() {
   const list = (accounts.data ?? []).filter((a) => tab === 'ALL' || a.accountRole === tab);
   const refresh = () => void accounts.refresh();
 
+  // Coming back from a broker login page: /accounts?broker_auth=ok|error&account=…&message=…
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    const result = q.get('broker_auth');
+    if (!result) return;
+    if (result === 'ok') toast('ok', 'Broker login complete: account connected');
+    else toast('error', q.get('message') || 'Broker login failed');
+    window.history.replaceState(null, '', window.location.pathname);
+    refresh();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
   return (
     <>
       <PageHeader
@@ -26,7 +38,7 @@ export function AccountsPage() {
       />
       <div className="mb-4"><Tabs value={tab} onChange={setTab} items={[{ value: 'ALL', label: 'All' }, { value: 'MASTER', label: 'Master' }, { value: 'CHILD', label: 'Children' }]} /></div>
       {accounts.loading && !accounts.data ? <Loading /> : accounts.error ? <ErrorBanner error={accounts.error} /> : list.length === 0 ? (
-        <EmptyState title="No accounts" action={<Button variant="primary" onClick={() => setAdding(true)}>Add account</Button>}>Add a paper account to try things out, or connect an Angel One account with your SmartAPI key.</EmptyState>
+        <EmptyState title="No accounts" action={<Button variant="primary" onClick={() => setAdding(true)}>Add account</Button>}>Add a paper account to try things out, or connect Angel One, Zerodha, Upstox, Fyers or Dhan with your own API app.</EmptyState>
       ) : (
         <div className="overflow-hidden rounded-xl border border-ink-700 bg-ink-900">
           <Table>
@@ -36,7 +48,10 @@ export function AccountsPage() {
                 <tr key={a.id} className="hover:bg-ink-850">
                   <Td>
                     <div className="font-medium">{a.displayName}</div>
-                    <div className="font-mono text-[11px] text-slate-500">{a.clientCodeMasked} · {a.broker === 'PAPER' ? 'Paper' : 'Angel One'}</div>
+                    <div className="font-mono text-[11px] text-slate-500">{a.clientCodeMasked} · {brokerLabel(a.broker)}</div>
+                    {a.broker !== 'PAPER' && a.displayNameSource === 'BROKER' && (
+                      <div className="text-[10px] text-slate-500" title="The name follows the broker profile. Rename it in Settings to pin your own.">{a.brokerProfileName ? 'name from broker' : 'name fills in on connect'}</div>
+                    )}
                   </Td>
                   <Td>{a.accountRole === 'MASTER' ? <Badge tone="violet">Master</Badge> : <Badge>Child</Badge>}{a.accountRole === 'CHILD' && a.groupCount > 0 && <div className="mt-0.5 text-[11px] text-slate-500">{a.groupCount} group(s)</div>}</Td>
                   <Td>
@@ -75,8 +90,8 @@ export function AccountsPage() {
         </div>
       )}
       <ErrorBanner error={copyToggle.error} className="mt-3" />
-      <Callout tone="info" className="mt-5" title="Angel One requirements">
-        SmartAPI orders must originate from a static IP registered for each client (from April 2026). A static IP may be shared only within a family as defined by SEBI, with a written request to the broker. Sessions expire daily — reconnect each trading day (TOTP).
+      <Callout tone="info" className="mt-5" title="Broker API requirements">
+        From April 2026, API orders at every broker must come from a static IP registered for each client in the broker’s API app (a static IP may be shared only within a family as defined by SEBI). Sessions expire daily: Angel One and Dhan reconnect with PIN + TOTP; Zerodha, Upstox and Fyers need a “Login with …” in the browser each trading day.
       </Callout>
       <AddAccountModal open={adding} onClose={() => setAdding(false)} onAdded={refresh} />
       <AccountSettingsModal account={editing} onClose={() => setEditing(null)} onSaved={refresh} />
@@ -85,40 +100,86 @@ export function AccountsPage() {
   );
 }
 
-function CredentialsFields({ value, onChange, optional }: { value: { apiKey: string; pin: string; totpSecret: string }; onChange: (v: { apiKey: string; pin: string; totpSecret: string }) => void; optional?: boolean }) {
+type Creds = Partial<Record<CredentialField, string>>;
+
+const BROKER_ORDER: BrokerName[] = ['PAPER', 'ANGEL_ONE', 'ZERODHA', 'UPSTOX', 'FYERS', 'DHAN'];
+
+export function brokerLabel(b: BrokerName) {
+  return BROKER_INFO[b].shortLabel;
+}
+
+/** Only send fields the user actually typed. */
+function filledCreds(c: Creds): Creds {
+  return Object.fromEntries(Object.entries(c).filter(([, v]) => v && v.trim() !== '').map(([k, v]) => [k, v!.trim()]));
+}
+
+function CredentialsFields({ broker, value, onChange, optional }: { broker: BrokerName; value: Creds; onChange: (v: Creds) => void; optional?: boolean }) {
+  const info = BROKER_INFO[broker];
   return (
-    <div className="grid gap-3 sm:grid-cols-3">
-      <Field label="SmartAPI key"><Input autoComplete="off" value={value.apiKey} onChange={(e) => onChange({ ...value, apiKey: e.target.value })} placeholder={optional ? 'unchanged' : ''} /></Field>
-      <Field label="PIN / MPIN"><Input type="password" autoComplete="new-password" value={value.pin} onChange={(e) => onChange({ ...value, pin: e.target.value })} placeholder={optional ? 'unchanged' : ''} /></Field>
-      <Field label="TOTP secret (optional)" hint="If omitted, you'll enter a 6-digit code each day."><Input type="password" autoComplete="off" value={value.totpSecret} onChange={(e) => onChange({ ...value, totpSecret: e.target.value })} /></Field>
+    <div className="grid gap-3 sm:grid-cols-2">
+      {info.credentialFields.map((fs) => (
+        <Field key={fs.key} label={fs.label} hint={fs.help}>
+          <Input
+            type={fs.secret && fs.key !== 'apiKey' ? 'password' : 'text'}
+            autoComplete={fs.key === 'pin' ? 'new-password' : 'off'}
+            value={value[fs.key] ?? ''}
+            onChange={(e) => onChange({ ...value, [fs.key]: e.target.value })}
+            placeholder={optional ? 'unchanged' : fs.required ? '' : 'optional'}
+          />
+        </Field>
+      ))}
     </div>
+  );
+}
+
+function useBrokerAuthInfo(enabled: boolean) {
+  return useResource(() => (enabled ? api.get<BrokerAuthInfo>('/accounts/broker-auth-info') : Promise.resolve(null)), [enabled]);
+}
+
+/** The redirect URL the user must paste into the broker's developer console. */
+function RedirectUriNote({ broker }: { broker: BrokerName }) {
+  const info = useBrokerAuthInfo(BROKER_INFO[broker].authType === 'OAUTH');
+  const uri = info.data?.redirectUris[broker];
+  if (BROKER_INFO[broker].authType !== 'OAUTH') return null;
+  return (
+    <Callout tone="info" title={`${brokerLabel(broker)} app setup`}>
+      <p>Create an app at <span className="font-mono">{BROKER_INFO[broker].developerConsole}</span> and set its redirect URL to exactly:</p>
+      <p className="mt-1 break-all rounded bg-ink-950/60 px-2 py-1 font-mono text-xs">{uri ?? '…'}</p>
+      {info.data && !info.data.publicBaseUrlConfigured && (
+        <p className="mt-1 text-xs opacity-80">Derived from this page’s address. On a server, set PUBLIC_BASE_URL so the URL stays stable.</p>
+      )}
+      <p className="mt-1 text-xs opacity-80">{BROKER_INFO[broker].sessionNote}</p>
+    </Callout>
   );
 }
 
 function AddAccountModal({ open, onClose, onAdded }: { open: boolean; onClose: () => void; onAdded: () => void }) {
   const toast = useToast();
-  const empty = { broker: 'PAPER' as 'PAPER' | 'ANGEL_ONE', accountRole: 'CHILD' as 'CHILD' | 'MASTER', clientCode: '', displayName: '', automationEligible: false, creds: { apiKey: '', pin: '', totpSecret: '' } };
+  const empty = { broker: 'PAPER' as BrokerName, accountRole: 'CHILD' as 'CHILD' | 'MASTER', clientCode: '', displayName: '', automationEligible: false, creds: {} as Creds };
   const [f, setF] = useState(empty);
   useEffect(() => { if (open) setF(empty); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+  const info = BROKER_INFO[f.broker];
+  const problems = f.broker === 'PAPER' ? [] : credentialProblems(f.broker, filledCreds(f.creds));
   const add = useAction(() =>
     api.post<Account>('/accounts', {
       broker: f.broker,
       accountRole: f.accountRole,
       clientCode: f.clientCode,
-      displayName: f.displayName,
+      ...(f.displayName.trim() ? { displayName: f.displayName.trim() } : {}),
       automationEligible: f.accountRole === 'CHILD' ? f.automationEligible : false,
-      ...(f.broker === 'ANGEL_ONE' ? { credentials: f.creds } : {}),
+      ...(f.broker !== 'PAPER' ? { credentials: filledCreds(f.creds) } : {}),
     }),
   );
+  const next = (a: Account) =>
+    a.broker === 'PAPER' ? '' : a.authType === 'OAUTH' ? `Next: Connect → Login with ${brokerLabel(a.broker)}.` : 'Next: Connect to verify the credentials.';
   return (
     <Modal open={open} onClose={onClose} size="lg" title="Add broker account"
-      footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" loading={add.pending} disabled={!f.clientCode || !f.displayName} onClick={async () => { const a = await add.run(); if (a) { toast('ok', `${a.displayName} added. ${a.broker === 'ANGEL_ONE' ? 'Connect it to verify the credentials.' : ''}`); onAdded(); onClose(); } }}>Add account</Button></>}>
+      footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" loading={add.pending} disabled={!f.clientCode || problems.length > 0} onClick={async () => { const a = await add.run(); if (a) { toast('ok', `${a.displayName} added. ${next(a)}`); onAdded(); onClose(); } }}>Add account</Button></>}>
       <div className="space-y-4">
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Broker">
-            <Select value={f.broker} onChange={(e) => setF({ ...f, broker: e.target.value as typeof f.broker })}>
-              <option value="PAPER">Paper (simulated)</option>
-              <option value="ANGEL_ONE">Angel One (SmartAPI)</option>
+            <Select value={f.broker} onChange={(e) => setF({ ...f, broker: e.target.value as BrokerName, creds: {} })}>
+              {BROKER_ORDER.map((b) => <option key={b} value={b}>{BROKER_INFO[b].label}</option>)}
             </Select>
           </Field>
           <Field label="Role">
@@ -127,12 +188,16 @@ function AddAccountModal({ open, onClose, onAdded }: { open: boolean; onClose: (
               <option value="MASTER">Master (source of orders)</option>
             </Select>
           </Field>
-          <Field label="Client code"><Input value={f.clientCode} onChange={(e) => setF({ ...f, clientCode: e.target.value.toUpperCase() })} autoComplete="off" /></Field>
-          <Field label="Display name"><Input value={f.displayName} onChange={(e) => setF({ ...f, displayName: e.target.value })} placeholder="e.g. Spouse — equity" /></Field>
+          <Field label={info.clientCodeLabel} hint={info.clientCodeHelp}><Input value={f.clientCode} onChange={(e) => setF({ ...f, clientCode: e.target.value.toUpperCase() })} autoComplete="off" /></Field>
+          <Field label="Display name (optional)" hint={f.broker === 'PAPER' ? 'Leave empty for an automatic name.' : `Leave empty to use the account holder’s name from ${info.shortLabel} — filled in when you connect. You can rename it anytime.`}>
+            <Input value={f.displayName} onChange={(e) => setF({ ...f, displayName: e.target.value })} placeholder={f.broker === 'PAPER' ? 'e.g. Spouse — equity' : `Use name from ${info.shortLabel}`} />
+          </Field>
         </div>
-        {f.broker === 'ANGEL_ONE' && (
+        {f.broker !== 'PAPER' && (
           <>
-            <CredentialsFields value={f.creds} onChange={(creds) => setF({ ...f, creds })} />
+            <CredentialsFields broker={f.broker} value={f.creds} onChange={(creds) => setF({ ...f, creds })} />
+            {info.credentialAlternatives && <p className="text-xs text-slate-500">Either fill the PIN (+ TOTP secret, so daily reconnects are automatic) or paste an access token.</p>}
+            <RedirectUriNote broker={f.broker} />
             <Callout tone="warn">Only add accounts you own or are legally authorised to operate. Credentials are stored encrypted (AES-256-GCM) and are never shown again.</Callout>
           </>
         )}
@@ -148,7 +213,8 @@ function AddAccountModal({ open, onClose, onAdded }: { open: boolean; onClose: (
 function AccountSettingsModal({ account, onClose, onSaved }: { account: Account | null; onClose: () => void; onSaved: () => void }) {
   const toast = useToast();
   const [f, setF] = useState<Record<string, string | boolean>>({});
-  const [creds, setCreds] = useState({ apiKey: '', pin: '', totpSecret: '' });
+  const [creds, setCreds] = useState<Creds>({});
+  const [useBrokerName, setUseBrokerName] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   useEffect(() => {
     if (!account) return;
@@ -165,13 +231,17 @@ function AccountSettingsModal({ account, onClose, onSaved }: { account: Account 
       maxOpenExposure: account.maxOpenExposure ? String(account.maxOpenExposure) : '',
       maxDailyLoss: account.maxDailyLoss ? String(account.maxDailyLoss) : '',
     });
-    setCreds({ apiKey: '', pin: '', totpSecret: '' });
+    setCreds({});
+    setUseBrokerName(false);
     setConfirmDelete(false);
   }, [account]);
   const n = (k: string) => (String(f[k] ?? '').trim() === '' ? null : Number(f[k]));
   const save = useAction(() => {
     const isChild = account!.accountRole === 'CHILD';
-    const body: Record<string, unknown> = { displayName: f.displayName };
+    const body: Record<string, unknown> = {};
+    const typed = String(f.displayName ?? '').trim();
+    if (useBrokerName) body.useBrokerName = true;
+    else if (typed && typed !== account!.displayName) body.displayName = typed;
     if (isChild) {
       Object.assign(body, {
         copyEnabled: f.copyEnabled,
@@ -186,7 +256,8 @@ function AccountSettingsModal({ account, onClose, onSaved }: { account: Account 
         maxDailyLoss: n('maxDailyLoss'),
       });
     }
-    if (account!.broker === 'ANGEL_ONE' && creds.apiKey && creds.pin) body.credentials = creds;
+    const c = filledCreds(creds);
+    if (account!.broker !== 'PAPER' && Object.keys(c).length > 0) body.credentials = c;
     return api.patch<Account>(`/accounts/${account!.id}`, body);
   });
   const del = useAction(async () => { await api.del(`/accounts/${account!.id}`); return true; });
@@ -206,7 +277,27 @@ function AccountSettingsModal({ account, onClose, onSaved }: { account: Account 
         </>
       }>
       <div className="space-y-5">
-        <Field label="Display name"><Input value={String(f.displayName ?? '')} onChange={(e) => setF({ ...f, displayName: e.target.value })} /></Field>
+        <div>
+          <Field
+            label="Display name"
+            hint={
+              account.broker === 'PAPER'
+                ? undefined
+                : useBrokerName
+                  ? `Will follow the ${brokerLabel(account.broker)} profile name${account.brokerProfileName ? ` (“${account.brokerProfileName}”)` : ' (filled in on the next connect)'}.`
+                  : account.displayNameSource === 'BROKER'
+                    ? `Following the ${brokerLabel(account.broker)} profile name. Type a new name to pin your own; it will never be overwritten.`
+                    : 'Your own name; connecting never overwrites it.'
+            }
+          >
+            <Input value={useBrokerName ? account.brokerProfileName ?? account.displayName : String(f.displayName ?? '')} disabled={useBrokerName} onChange={(e) => setF({ ...f, displayName: e.target.value })} />
+          </Field>
+          {account.broker !== 'PAPER' && account.displayNameSource === 'USER' && (
+            <Button size="sm" variant="ghost" className="mt-1" onClick={() => setUseBrokerName(!useBrokerName)}>
+              {useBrokerName ? 'Keep my own name' : `Use name from ${brokerLabel(account.broker)}${account.brokerProfileName ? ` (${account.brokerProfileName})` : ''}`}
+            </Button>
+          )}
+        </div>
         {isChild && (
           <>
             <div className="grid gap-3 sm:grid-cols-2">
@@ -240,11 +331,12 @@ function AccountSettingsModal({ account, onClose, onSaved }: { account: Account 
             </fieldset>
           </>
         )}
-        {account.broker === 'ANGEL_ONE' && (
+        {account.broker !== 'PAPER' && (
           <fieldset>
-            <legend className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">Replace SmartAPI credentials</legend>
-            <p className="mb-2 text-xs text-slate-500">Stored: {account.hasCredentials ? 'yes (encrypted)' : 'no'}. Leave blank to keep the current credentials.</p>
-            <CredentialsFields value={creds} onChange={setCreds} optional />
+            <legend className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">Replace {brokerLabel(account.broker)} API credentials</legend>
+            <p className="mb-2 text-xs text-slate-500">Stored: {account.hasCredentials ? 'yes (encrypted)' : 'no'}. Leave blank to keep the current credentials. Replacing them ends the current session.</p>
+            <CredentialsFields broker={account.broker} value={creds} onChange={setCreds} optional />
+            <div className="mt-3"><RedirectUriNote broker={account.broker} /></div>
           </fieldset>
         )}
         {confirmDelete && <Callout tone="danger">Deleting wipes stored credentials and sessions. Order and copy history is kept. The server refuses if the account is the master of a configuration or selected in an active one.</Callout>}
@@ -259,7 +351,8 @@ function ConnectionModal({ account, onClose, onChanged }: { account: Account | n
   const [totp, setTotp] = useState('');
   const [error, setError] = useState<ApiError | null>(null);
   const [needTotp, setNeedTotp] = useState(false);
-  useEffect(() => { setTotp(''); setError(null); setNeedTotp(false); }, [account]);
+  const [loginUrl, setLoginUrl] = useState<string | null>(null);
+  useEffect(() => { setTotp(''); setError(null); setNeedTotp(false); setLoginUrl(null); }, [account]);
   const connect = useAction(async () => {
     try {
       const r = await api.post<Account>(`/accounts/${account!.id}/${account!.connectionStatus === 'NOT_VERIFIED' ? 'verify' : 'reconnect'}`, totp ? { totp } : {});
@@ -273,8 +366,29 @@ function ConnectionModal({ account, onClose, onChanged }: { account: Account | n
       throw e;
     }
   });
+  const oauth = useAction(async () => {
+    // Open the tab synchronously (inside the click) so popup blockers allow it; navigate it once we have the URL.
+    const tab = window.open('about:blank', '_blank');
+    try {
+      const r = await api.post<{ url: string; redirectUri: string }>(`/accounts/${account!.id}/oauth/start`);
+      setLoginUrl(r.url);
+      if (tab) {
+        tab.opener = null;
+        tab.location.href = r.url;
+      }
+      setError(null);
+      return r;
+    } catch (e) {
+      tab?.close();
+      setError(e as ApiError);
+      throw e;
+    }
+  });
   const disconnect = useAction(() => api.post<Account>(`/accounts/${account!.id}/disconnect`));
   if (!account) return null;
+  const info = BROKER_INFO[account.broker];
+  const isOauth = account.authType === 'OAUTH';
+  const canRenew = isOauth && account.broker === 'FYERS' && account.connectionStatus !== 'NOT_VERIFIED';
   return (
     <Modal open={!!account} onClose={onClose} size="sm" title={`${account.displayName} — connection`}
       footer={
@@ -283,20 +397,41 @@ function ConnectionModal({ account, onClose, onChanged }: { account: Account | n
             <Button variant="ghost" className="mr-auto" loading={disconnect.pending} onClick={async () => { if (await disconnect.run()) { toast('info', 'Disconnected'); onChanged(); onClose(); } }}>Disconnect</Button>
           )}
           <Button variant="ghost" onClick={onClose}>Close</Button>
-          <Button variant="primary" loading={connect.pending} disabled={needTotp && !/^\d{6}$/.test(totp)} onClick={async () => { const r = await connect.run(); if (r) { toast('ok', `${r.displayName} connected`); onChanged(); onClose(); } }}>
-            {account.connectionStatus === 'CONNECTED' ? 'Reconnect' : 'Connect & verify'}
-          </Button>
+          {canRenew && (
+            <Button variant="ghost" loading={connect.pending} onClick={async () => { const r = await connect.run(); if (r) { toast('ok', `${r.displayName} session renewed`); onChanged(); onClose(); } }}>Renew session</Button>
+          )}
+          {isOauth ? (
+            <Button variant="primary" loading={oauth.pending} disabled={!account.hasCredentials} onClick={() => void oauth.run()}>Login with {info.shortLabel}</Button>
+          ) : (
+            <Button variant="primary" loading={connect.pending} disabled={needTotp && !/^\d{6}$/.test(totp)} onClick={async () => { const r = await connect.run(); if (r) { toast('ok', `${r.displayName} connected`); onChanged(); onClose(); } }}>
+              {account.connectionStatus === 'CONNECTED' ? 'Reconnect' : 'Connect & verify'}
+            </Button>
+          )}
         </>
       }>
       <div className="space-y-3">
         <div className="flex items-center gap-2 text-sm">Status: <ConnectionBadge status={account.connectionStatus} /></div>
         {account.connectionMessage && <p className="text-xs text-slate-400">{account.connectionMessage}</p>}
-        {account.broker === 'ANGEL_ONE' ? (
-          <Field label="TOTP code (6 digits)" hint="Required unless a TOTP secret is stored for this account.">
+        {account.brokerProfileName && <p className="text-xs text-slate-400">Name at {info.shortLabel}: <span className="text-slate-200">{account.brokerProfileName}</span></p>}
+        {account.broker === 'PAPER' ? (
+          <p className="text-sm text-slate-400">Paper accounts connect instantly and trade against the internal simulator.</p>
+        ) : isOauth ? (
+          <>
+            <p className="text-sm text-slate-400">
+              You log in on {info.shortLabel}’s own page; this app only receives a session token. {info.sessionNote}
+            </p>
+            {loginUrl && (
+              <Callout tone="info">
+                Finish the login in the new tab; this page updates automatically. Tab didn’t open?{' '}
+                <a className="underline" href={loginUrl} target="_blank" rel="noreferrer noopener">Open the {info.shortLabel} login</a>.
+              </Callout>
+            )}
+            {canRenew && <p className="text-xs text-slate-500">“Renew session” uses the stored refresh token and PIN (valid ~15 days) without a browser login.</p>}
+          </>
+        ) : (
+          <Field label="TOTP code (6 digits)" hint={account.broker === 'DHAN' ? 'Not needed if a TOTP secret or a valid access token is stored.' : 'Required unless a TOTP secret is stored for this account.'}>
             <Input inputMode="numeric" maxLength={6} value={totp} onChange={(e) => setTotp(e.target.value.replace(/\D/g, ''))} autoComplete="one-time-code" />
           </Field>
-        ) : (
-          <p className="text-sm text-slate-400">Paper accounts connect instantly and trade against the internal simulator.</p>
         )}
         <ErrorBanner error={error ?? disconnect.error} />
       </div>

@@ -25,8 +25,10 @@ import type {
   PlaceOrderRequest,
 } from '@ct/shared';
 import { BrokerError } from './errors.js';
+import { requireCanonExchange } from './canonical.js';
 import { KeyedRateLimiter } from './rate-limiter.js';
 import { generateTotp } from './totp.js';
+import type { InstrumentDirectory } from './instruments.js';
 import type {
   BrokerAdapter,
   BrokerContext,
@@ -116,16 +118,22 @@ export function normalizeAngelOrder(o: Record<string, unknown>, clientCode: stri
     orderTag: o.ordertag ? String(o.ordertag) : null,
     rejectionReason: o.text ? String(o.text) : null,
     updatedAt: parseAngelTime(String(o.updatetime ?? '')) ?? null,
+    sourceBroker: 'ANGEL_ONE',
+    brokerSymbol: o.tradingsymbol != null ? String(o.tradingsymbol) : null,
   };
 }
 
 export class AngelOneAdapter implements BrokerAdapter {
   readonly broker = 'ANGEL_ONE' as const;
   readonly supportsLive = true;
+  readonly authType = 'PASSWORD_TOTP' as const;
   private http: AxiosInstance;
   private limiter: KeyedRateLimiter;
 
-  constructor(private readonly cfg: AngelOneConfig) {
+  constructor(
+    private readonly cfg: AngelOneConfig,
+    private readonly dir?: InstrumentDirectory,
+  ) {
     this.http = axios.create({ baseURL: cfg.apiBase, timeout: cfg.timeoutMs, validateStatus: () => true });
     this.limiter = new KeyedRateLimiter(cfg.maxOrdersPerSecond);
   }
@@ -237,6 +245,21 @@ export class AngelOneAdapter implements BrokerAdapter {
     return { clientCode: d.clientcode, name: d.name };
   }
 
+  /**
+   * SmartAPI needs Angel's own tradingsymbol + symboltoken. Orders copied from another broker carry
+   * the canonical exchange token; look the Angel symbol up in Angel's scrip master.
+   */
+  private async angelInstrument(req: { symbol: string; symbolToken?: string | null; exchange: string; sourceBroker?: string | null }) {
+    const source = req.sourceBroker ?? 'ANGEL_ONE';
+    if (source === 'ANGEL_ONE' || source === 'PAPER') return { tradingsymbol: req.symbol, symboltoken: req.symbolToken ?? '' };
+    const ex = requireCanonExchange('ANGEL_ONE', req.exchange);
+    if (!req.symbolToken) throw new BrokerError('REJECTED', `ANGEL_ONE: master order has no exchange token for ${req.symbol}`, { code: 'INSTRUMENT_UNMAPPED' });
+    if (!this.dir?.has('ANGEL_ONE')) throw new BrokerError('REJECTED', 'ANGEL_ONE: no instrument master configured for cross-broker copies', { code: 'INSTRUMENT_MASTER_MISSING' });
+    const rec = await this.dir.byToken('ANGEL_ONE', ex, req.symbolToken);
+    if (!rec) throw new BrokerError('REJECTED', `ANGEL_ONE: no instrument with ${ex} token ${req.symbolToken} (${req.symbol})`, { code: 'INSTRUMENT_NOT_FOUND' });
+    return { tradingsymbol: rec.brokerSymbol, symboltoken: rec.token };
+  }
+
   private async throttle(ctx: BrokerContext) {
     const ok = await this.limiter.take(this.requireKey(ctx), 3000);
     if (!ok) throw new BrokerError('RATE_LIMITED', 'Local order-rate limiter: budget exhausted', { retryAfterMs: 1000 });
@@ -245,11 +268,12 @@ export class AngelOneAdapter implements BrokerAdapter {
   async placeOrder(ctx: BrokerContext, req: PlaceOrderRequest): Promise<PlaceOrderResult> {
     const jwt = this.requireJwt(ctx);
     if (req.orderTag.length >= 20) throw new BrokerError('REJECTED', 'ordertag must be < 20 chars', { code: 'AB4008' });
+    const inst = await this.angelInstrument(req);
     await this.throttle(ctx);
     const body = {
       variety: req.variety ?? (req.orderType.startsWith('STOPLOSS') ? 'STOPLOSS' : 'NORMAL'),
-      tradingsymbol: req.symbol,
-      symboltoken: req.symbolToken ?? '',
+      tradingsymbol: inst.tradingsymbol,
+      symboltoken: inst.symboltoken,
       transactiontype: req.side,
       exchange: req.exchange,
       ordertype: req.orderType,
@@ -272,6 +296,7 @@ export class AngelOneAdapter implements BrokerAdapter {
 
   async modifyOrder(ctx: BrokerContext, req: ModifyOrderRequest) {
     const jwt = this.requireJwt(ctx);
+    const inst = await this.angelInstrument(req);
     await this.throttle(ctx);
     const body = {
       variety: req.variety ?? 'NORMAL',
@@ -282,8 +307,8 @@ export class AngelOneAdapter implements BrokerAdapter {
       price: req.price != null ? String(req.price) : '0',
       triggerprice: req.triggerPrice != null ? String(req.triggerPrice) : '0',
       quantity: String(req.quantity),
-      tradingsymbol: req.symbol,
-      symboltoken: req.symbolToken ?? '',
+      tradingsymbol: inst.tradingsymbol,
+      symboltoken: inst.symboltoken,
       exchange: req.exchange,
     };
     await this.call('POST', PATHS.modifyOrder, this.headers(this.requireKey(ctx), jwt), body, true);

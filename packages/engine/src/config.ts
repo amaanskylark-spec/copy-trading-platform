@@ -21,6 +21,22 @@ const schema = z.object({
   ANGEL_HTTP_TIMEOUT_MS: z.coerce.number().int().min(1000).default(8000),
   ANGEL_MASTER_POLL_MS: z.coerce.number().int().min(500).default(3000),
   PAPER_MASTER_POLL_MS: z.coerce.number().int().min(100).default(500),
+  // ─── Other brokers (Zerodha, Upstox, Fyers, Dhan) ───
+  ZERODHA_API_BASE: z.string().default('https://api.kite.trade'),
+  ZERODHA_LOGIN_BASE: z.string().default('https://kite.zerodha.com'),
+  UPSTOX_API_BASE: z.string().default('https://api.upstox.com'),
+  UPSTOX_ORDER_BASE: z.string().default('https://api-hft.upstox.com'),
+  FYERS_API_BASE: z.string().default('https://api-t1.fyers.in/api/v3'),
+  DHAN_API_BASE: z.string().default('https://api.dhan.co/v2'),
+  DHAN_AUTH_BASE: z.string().default('https://auth.dhan.co'),
+  BROKER_HTTP_TIMEOUT_MS: z.coerce.number().int().min(1000).default(8000),
+  /** Local cap per API key. Exchanges require algo registration above 10 orders/second. */
+  BROKER_MAX_ORDERS_PER_SECOND: z.coerce.number().min(1).max(10).default(8),
+  /** Master order-book polling interval for brokers without an order stream in this app. */
+  BROKER_MASTER_POLL_MS: z.coerce.number().int().min(1000).default(3000),
+  /** Download public instrument masters for cross-broker copies. false → only same-broker copies + Dhan. */
+  INSTRUMENT_MASTERS_ENABLED: bool.default(true),
+  INSTRUMENT_REFRESH_HOURS: z.coerce.number().min(1).max(48).default(12),
   PAPER_AUTO_FILL_MS: z.coerce.number().int().min(0).default(1500),
   WORKER_ID: z.string().optional(),
   WORKER_POLL_MS: z.coerce.number().int().min(20).default(250),

@@ -1,4 +1,5 @@
 import type {
+  BrokerAuthType,
   BrokerName,
   CancelOrderRequest,
   ModifyOrderRequest,
@@ -10,15 +11,25 @@ import type {
 export interface BrokerCredentials {
   clientCode: string;
   apiKey?: string;
+  /** Zerodha / Upstox API secret, Fyers secret id. */
+  apiSecret?: string;
   pin?: string;
   totpSecret?: string;
+  /** Dhan: pasted 24-hour access token. */
+  accessToken?: string;
 }
 
 export interface BrokerSessionTokens {
+  /** Session access token (Angel JWT, Kite access_token, Upstox/Fyers/Dhan access token). */
   jwtToken: string;
   refreshToken?: string;
   feedToken?: string;
   expiresAt: Date;
+  /**
+   * Identity returned by the login itself (Kite/Upstox token exchange, Dhan token API). Used for the
+   * client-code check and the display name; never persisted with the session secrets.
+   */
+  profileHint?: { clientCode?: string; name?: string };
 }
 
 export interface BrokerContext {
@@ -63,6 +74,13 @@ export interface BrokerAdapter {
   readonly broker: BrokerName;
   /** Whether this adapter can place real orders. The paper adapter returns false. */
   readonly supportsLive: boolean;
+  /** PASSWORD_TOTP → server-side login(); OAUTH → getLoginUrl() + exchangeAuthCode(); NONE → paper. */
+  readonly authType: BrokerAuthType;
+
+  /** OAuth brokers: URL of the broker's login page. `state` must come back on the redirect. */
+  getLoginUrl?(credentials: BrokerCredentials, state: string, redirectUri: string): string;
+  /** OAuth brokers: the `state` value from callback query params (Kite returns it via redirect_params). */
+  exchangeAuthCode?(credentials: BrokerCredentials, query: Record<string, string>, redirectUri: string): Promise<BrokerSessionTokens>;
 
   login(credentials: BrokerCredentials, opts?: { totp?: string }): Promise<BrokerSessionTokens>;
   refreshSession?(ctx: BrokerContext): Promise<BrokerSessionTokens>;

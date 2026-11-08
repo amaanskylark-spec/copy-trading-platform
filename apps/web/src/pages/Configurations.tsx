@@ -1,3 +1,4 @@
+import { BROKER_INFO } from '@ct/shared';
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api } from '../lib/api';
@@ -97,7 +98,7 @@ function CreateConfigModal({ open, onClose }: { open: boolean; onClose: () => vo
             <Callout tone="warn">No master account yet. <Link to="/accounts" className="underline" onClick={onClose}>Add one first</Link>.</Callout>
           ) : (
             <Select value={masterAccountId} onChange={(e) => setMaster(e.target.value)}>
-              {(masters.data ?? []).map((m) => <option key={m.id} value={m.id}>{m.displayName} ({m.clientCodeMasked}) — {m.broker === 'PAPER' ? 'Paper' : 'Angel One'}</option>)}
+              {(masters.data ?? []).map((m) => <option key={m.id} value={m.id}>{m.displayName} ({m.clientCodeMasked}) — {BROKER_INFO[m.broker].shortLabel}</option>)}
             </Select>
           )}
         </Field>

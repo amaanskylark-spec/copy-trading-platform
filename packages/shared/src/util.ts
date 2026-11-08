@@ -6,7 +6,7 @@ export function maskClientCode(code: string): string {
 }
 
 /** Keys whose values must never reach logs, audit metadata or the browser. */
-const SECRET_KEY_PATTERN = /(pass(word)?|pin|totp|secret|token|apikey|api_key|authorization|cookie|credential|jwt)/i;
+const SECRET_KEY_PATTERN = /(pass(word)?|pin|totp|secret|token|apikey|api_key|authorization|cookie|credential|jwt|auth_code|^code$|checksum|appidhash)/i;
 
 /** Deep-copy an object replacing values of secret-looking keys with "[REDACTED]". */
 export function sanitize<T>(value: T, depth = 0): T {

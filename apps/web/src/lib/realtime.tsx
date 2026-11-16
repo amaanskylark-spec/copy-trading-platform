@@ -6,25 +6,28 @@ import { getAccessToken, refreshAccessToken } from './api';
  * Socket.IO is a *refresh hint* only. Every update triggers a REST refetch of authoritative state,
  * and every (re)connect triggers a full resync. Trading never depends on this connection.
  */
-export type Topic = 'account.updated' | 'alert' | 'configuration.updated' | 'copy_event' | 'copy_task' | 'group.updated' | 'kill_switch' | 'master.order' | 'risk.updated' | 'resync';
+export type Topic = 'account.updated' | 'alert' | 'configuration.updated' | 'copy_event' | 'copy_task' | 'group.updated' | 'kill_switch' | 'master.order' | 'risk.updated' | 'market.alert' | 'resync';
 
-type Listener = (topic: Topic) => void;
+type Listener = (topic: Topic, data?: unknown) => void;
 
 interface RealtimeState {
   connected: boolean;
   subscribe: (topics: Topic[], fn: Listener) => () => void;
+  /** Current socket (market-data subscriptions use it directly). */
+  socket: Socket | null;
 }
 
-const Ctx = createContext<RealtimeState>({ connected: false, subscribe: () => () => undefined });
+const Ctx = createContext<RealtimeState>({ connected: false, subscribe: () => () => undefined, socket: null });
 
 export function RealtimeProvider({ enabled, children }: { enabled: boolean; children: ReactNode }) {
   const [connected, setConnected] = useState(false);
+  const [sock, setSock] = useState<Socket | null>(null);
   const listeners = useRef(new Set<{ topics: Set<Topic>; fn: Listener }>());
 
   useEffect(() => {
     if (!enabled) return;
-    const emit = (topic: Topic) => {
-      for (const l of listeners.current) if (topic === 'resync' || l.topics.has(topic)) l.fn(topic);
+    const emit = (topic: Topic, data?: unknown) => {
+      for (const l of listeners.current) if (topic === 'resync' || l.topics.has(topic)) l.fn(topic, data);
     };
     const socket: Socket = io({
       path: '/socket.io',
@@ -42,9 +45,11 @@ export function RealtimeProvider({ enabled, children }: { enabled: boolean; chil
       setConnected(false);
       if (err.message === 'unauthenticated') await refreshAccessToken();
     });
-    socket.on('update', (msg: { kind: Topic }) => emit(msg.kind));
+    socket.on('update', (msg: { kind: Topic; data?: unknown }) => emit(msg.kind, msg.data));
+    setSock(socket);
     return () => {
       socket.close();
+      setSock(null);
       setConnected(false);
     };
   }, [enabled]);
@@ -57,7 +62,7 @@ export function RealtimeProvider({ enabled, children }: { enabled: boolean; chil
     };
   };
 
-  return <Ctx.Provider value={{ connected, subscribe }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ connected, subscribe, socket: sock }}>{children}</Ctx.Provider>;
 }
 
 export const useRealtime = () => useContext(Ctx);

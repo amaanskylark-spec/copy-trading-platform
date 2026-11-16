@@ -35,3 +35,24 @@ export const RULE_SOURCE_LABEL: Record<string, string> = {
   GROUP: 'group default',
   SYSTEM: 'system default',
 };
+
+// ─── Market formatting ───
+const inr2 = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+/** Price with 2 decimals, no currency symbol (indices are points, not rupees). */
+export const fmtPx = (n: number | null | undefined) => (n == null || !Number.isFinite(n) ? '—' : inr2.format(n));
+export const fmtSigned = (n: number | null | undefined) => (n == null || !Number.isFinite(n) ? '—' : `${n > 0 ? '+' : ''}${inr2.format(n)}`);
+export const fmtPct = (n: number | null | undefined) => (n == null || !Number.isFinite(n) ? '—' : `${n > 0 ? '+' : ''}${n.toFixed(2)}%`);
+/** Indian compact units: 1.25 Cr, 3.4 L, 12.5 K. */
+export function fmtCompact(n: number | null | undefined): string {
+  if (n == null || !Number.isFinite(n)) return '—';
+  const a = Math.abs(n);
+  if (a >= 1e7) return `${(n / 1e7).toFixed(2)} Cr`;
+  if (a >= 1e5) return `${(n / 1e5).toFixed(2)} L`;
+  if (a >= 1e3) return `${(n / 1e3).toFixed(1)} K`;
+  return String(Math.round(n));
+}
+export const fmtIstTime = (iso: string | null | undefined) => fmtTime(iso);
+export function fmtDateTime(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  return new Date(iso).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Kolkata' });
+}

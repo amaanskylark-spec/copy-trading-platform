@@ -4,6 +4,7 @@ import { createBrokerRegistry, createLogger, loadEngineConfig } from '@ct/engine
 import { loadApiConfig } from './config.js';
 import { createApp } from './app.js';
 import { attachRealtime } from './realtime/socket.js';
+import { attachMarketRealtime } from './modules/market-data/realtime.js';
 
 const log = createLogger('api');
 
@@ -16,7 +17,13 @@ async function main() {
   const brokers = createBrokerRegistry(ecfg, db);
   const app = createApp({ db, cfg, ecfg, brokers, log });
   const http = createServer(app);
-  const rt = attachRealtime(http, { databaseUrl: ecfg.DATABASE_URL, jwtSecret: cfg.JWT_ACCESS_SECRET, corsOrigins: cfg.CORS_ORIGINS.split(','), log });
+  const rt = attachRealtime(http, {
+    databaseUrl: ecfg.DATABASE_URL,
+    jwtSecret: cfg.JWT_ACCESS_SECRET,
+    corsOrigins: cfg.CORS_ORIGINS.split(','),
+    log,
+    onIo: ecfg.MARKET_DATA_ENABLED ? (io) => attachMarketRealtime(io, db, log) : undefined,
+  });
 
   http.listen(cfg.API_PORT, cfg.API_HOST, () => log.info(`API listening on http://${cfg.API_HOST}:${cfg.API_PORT}/api/v1`, { liveTradingAllowed: ecfg.LIVE_TRADING_ALLOWED }));
 

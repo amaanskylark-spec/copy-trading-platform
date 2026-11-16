@@ -1,0 +1,16 @@
+{
+  "name": "@ct/market-data",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "scripts": { "typecheck": "tsc --noEmit -p tsconfig.json" },
+  "dependencies": {
+    "@ct/broker-adapter": "workspace:*",
+    "@ct/shared": "workspace:*",
+    "axios": "^1.7.9",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": { "@types/ws": "^8.5.13" }
+}

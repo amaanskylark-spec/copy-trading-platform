@@ -26,5 +26,18 @@ module.exports = {
       kill_timeout: 30000,
       max_memory_restart: '512M',
     },
+    {
+      // Market data (quotes, market alerts, news). Informational only; independent of copy trading.
+      name: 'copy-desk-market',
+      cwd: './apps/worker',
+      script: 'dist/market-worker.js',
+      node_args: '--enable-source-maps',
+      env: { NODE_ENV: 'production' },
+      instances: 1, // extra instances wait on an advisory lock (hot standby)
+      autorestart: true,
+      restart_delay: 10000,
+      kill_timeout: 20000,
+      max_memory_restart: '512M',
+    },
   ],
 };

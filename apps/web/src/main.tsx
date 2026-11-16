@@ -17,6 +17,18 @@ import { ActivityPage } from './pages/Activity';
 import { RiskPage } from './pages/Risk';
 import { AlertsPage } from './pages/Alerts';
 import { SimulatorPage } from './pages/Simulator';
+import { SettingsPage } from './pages/Settings';
+import { MarketLiveProvider } from './lib/market';
+import { MarketOverviewPage } from './pages/market/MarketOverview';
+import { IndexDetailPage, IndicesPage } from './pages/market/Indices';
+import { StocksPage } from './pages/market/Stocks';
+import { StockDetailPage } from './pages/market/StockDetail';
+import { MoversPage } from './pages/market/Movers';
+import { HeatmapPage } from './pages/market/Heatmap';
+import { SectorsPage } from './pages/market/Sectors';
+import { WatchlistsPage } from './pages/market/Watchlists';
+import { MarketNewsPage } from './pages/market/MarketNews';
+import { MarketAlertsPage } from './pages/market/MarketAlerts';
 
 function Root() {
   const { user, ready } = useAuth();
@@ -24,6 +36,7 @@ function Root() {
   if (!user) return <LoginPage />;
   return (
     <RealtimeProvider enabled={!!user}>
+      <MarketLiveProvider>
       <Routes>
         <Route element={<Layout />}>
           <Route index element={<DashboardPage />} />
@@ -33,12 +46,27 @@ function Root() {
           <Route path="groups/:id" element={<GroupDetailPage />} />
           <Route path="accounts" element={<AccountsPage />} />
           <Route path="activity" element={<ActivityPage />} />
+          <Route path="orders" element={<ActivityPage key="orders" initialTab="orders" />} />
+          <Route path="positions" element={<ActivityPage key="positions" initialTab="positions" />} />
+          <Route path="settings" element={<SettingsPage />} />
+          <Route path="market" element={<MarketOverviewPage />} />
+          <Route path="market/indices" element={<IndicesPage />} />
+          <Route path="market/indices/:symbol" element={<IndexDetailPage />} />
+          <Route path="market/stocks" element={<StocksPage />} />
+          <Route path="market/stocks/:symbol" element={<StockDetailPage />} />
+          <Route path="market/movers" element={<MoversPage />} />
+          <Route path="market/heatmap" element={<HeatmapPage />} />
+          <Route path="market/sectors" element={<SectorsPage />} />
+          <Route path="market/watchlists" element={<WatchlistsPage />} />
+          <Route path="market/news" element={<MarketNewsPage />} />
+          <Route path="market/alerts" element={<MarketAlertsPage />} />
           <Route path="risk" element={<RiskPage />} />
           <Route path="alerts" element={<AlertsPage />} />
           <Route path="simulator" element={<SimulatorPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       </Routes>
+      </MarketLiveProvider>
     </RealtimeProvider>
   );
 }

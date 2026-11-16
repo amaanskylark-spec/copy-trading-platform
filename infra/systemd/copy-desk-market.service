@@ -1,0 +1,39 @@
+# /etc/systemd/system/copy-desk-market.service
+# Market-data worker: live quotes (Angel SmartAPI WebSocket + REST), latest-value snapshots,
+# backend market-alert evaluation and RSS headline collection. Informational only — it never
+# places, modifies or cancels orders and is fully independent of copy-desk-worker; stopping or
+# restarting it does not affect copy trading (and does NOT pause LIVE configurations).
+[Unit]
+Description=Copy Desk market-data worker (quotes, market alerts, news)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=copydesk
+Group=copydesk
+WorkingDirectory=/opt/copy-desk/apps/worker
+EnvironmentFile=/etc/copy-desk/copy-desk.env
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node --enable-source-maps dist/market-worker.js
+Restart=always
+RestartSec=10
+KillSignal=SIGTERM
+TimeoutStopSec=20
+StandardOutput=journal
+StandardError=journal
+# Market data must never starve the trading worker on a small VPS.
+Nice=5
+MemoryMax=512M
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

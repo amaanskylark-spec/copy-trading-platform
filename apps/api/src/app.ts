@@ -14,6 +14,10 @@ import { tradingDataRoutes } from './modules/orders/routes.js';
 import { riskRoutes } from './modules/risk/routes.js';
 import { auditRoutes } from './modules/audit/routes.js';
 import { dashboardRoutes, workerStatus } from './modules/dashboard/routes.js';
+import { MarketService } from './modules/market-data/service.js';
+import { marketRoutes } from './modules/market-data/routes.js';
+import { watchlistRoutes } from './modules/market-data/watchlists.routes.js';
+import { marketAlertRoutes } from './modules/market-data/alerts.routes.js';
 import { securityHeaders, serveWebApp } from './web-static.js';
 
 export function createApp(deps: ApiDeps) {
@@ -59,6 +63,11 @@ export function createApp(deps: ApiDeps) {
   authed.use(riskRoutes(deps));
   authed.use(auditRoutes(deps));
   authed.use(dashboardRoutes(deps));
+  // Market data (read-only, informational; independent of the copy-trading engine).
+  const market = new MarketService(deps.db, deps.ecfg, deps.market);
+  authed.use(marketRoutes(deps, market));
+  authed.use(watchlistRoutes(deps, market));
+  authed.use(marketAlertRoutes(deps, market));
   api.use(authed);
 
   app.use('/api/v1', api);

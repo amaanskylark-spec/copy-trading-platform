@@ -8,8 +8,8 @@ import { Badge, Button, Callout, ErrorBanner, Field, Input, Loading, Modal, Page
 
 type TabKey = 'tasks' | 'events' | 'orders' | 'positions';
 
-export function ActivityPage() {
-  const [tab, setTab] = useState<TabKey>('tasks');
+export function ActivityPage({ initialTab = 'tasks' }: { initialTab?: TabKey }) {
+  const [tab, setTab] = useState<TabKey>(initialTab);
   return (
     <>
       <PageHeader title="Orders & copy log" subtitle="Every master event, every child copy task and its full state history. Nothing here is computed in the browser." />

@@ -34,6 +34,9 @@ sudo rsync -a --delete apps/web/dist/ /var/www/copy-desk/
 echo "▶ restart services"
 sudo systemctl restart copy-desk-api
 sudo systemctl restart copy-desk-worker   # pauses LIVE configurations by design
+if systemctl list-unit-files copy-desk-market.service >/dev/null 2>&1; then
+  sudo systemctl restart copy-desk-market  # market data only; never affects copy trading
+fi
 sleep 5
 curl -fsS http://127.0.0.1:4000/api/v1/readiness && echo
 echo "✔ deployed. If you had LIVE configurations, review and re-activate them in the UI."

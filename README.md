@@ -22,6 +22,7 @@ Further documents: [Repository inspection](docs/REPOSITORY_INSPECTION.md) · [Ar
 | Web | React 18, TypeScript, Vite, React Router, Axios, Socket.IO client, Tailwind CSS, Lightweight Charts |
 | API | Node 20, Express (`/api/v1`), Socket.IO, JWT + bcrypt, zod, Winston, Helmet |
 | Worker | Separate always-on Node process: ingestion, event processing, execution, reconciliation, alerts, risk snapshots, heartbeat |
+| Market data | A second, independent worker process (`market-worker`): Angel SmartAPI quotes (WebSocket 2.0 + REST), latest-value snapshots, backend market alerts, RSS headlines. Informational only — never on the order path |
 | Data | PostgreSQL 14+ with Prisma. The database also holds the durable task queue (`SKIP LOCKED` + leases); there is no Redis. |
 | Broker | `BrokerAdapter` interface: Angel One (SmartAPI), Zerodha (Kite Connect v3), Upstox (v2/v3), Fyers (API v3) and Dhan (DhanHQ v2) adapters, a shared instrument directory for cross-broker copies, plus a PAPER simulator |
 | Deploy | VPS behind Nginx (HTTPS), run by systemd or PM2 |
@@ -34,6 +35,7 @@ packages/shared         enums, zod schemas, state machine, quantity maths (brows
 packages/database       Prisma schema, migrations, demo seed
 packages/broker-adapter Broker adapters (Angel One, Zerodha, Upstox, Fyers, Dhan, paper), instrument directory
 packages/engine         all trading logic (shared by API, worker and tests)
+packages/market-data    market-data provider adapters (Angel SmartAPI, "not configured"), WS parser, RSS, alert rules
 infra/          nginx, systemd, PM2, deploy / backup / restore scripts
 tests/          unit, integration, failure-recovery, e2e
 ```
@@ -61,10 +63,11 @@ pnpm db:migrate            # applies the migrations to DATABASE_URL
 pnpm db:migrate:test       # applies the same migrations to TEST_DATABASE_URL
 pnpm db:seed:demo          # optional: demo@example.com / DemoPass#2026, one PAPER master and 5 PAPER children
 
-# 4. Run (three terminals)
+# 4. Run (three terminals, plus an optional fourth for market data)
 pnpm dev:api               # http://localhost:4000/api/v1
 pnpm dev:worker
 pnpm dev:web               # http://localhost:5173 (proxies /api and /socket.io to the API)
+pnpm dev:market            # optional: market-data worker (quotes, market alerts, news)
 ```
 
 **Single-port alternative.** Run `pnpm --filter @ct/web build` and set `WEB_DIST_DIR=../web/dist` in `.env`. The API then serves the UI, `/api` and `/socket.io` together on **http://localhost:4000**, and you don't need `dev:web`. This suits a remote or embedded preview. Add `FRAME_ANCESTORS="'self' https:"` only if the preview shows the app inside a frame. Both settings are for development; in production, Nginx serves the UI.
@@ -80,7 +83,8 @@ Then sign in. To try it end to end:
 
 | Command | Purpose |
 |---|---|
-| `pnpm dev:api` / `dev:worker` / `dev:web` | Development processes (tsx / Vite) |
+| `pnpm dev:api` / `dev:worker` / `dev:web` / `dev:market` | Development processes (tsx / Vite) |
+| `node scripts/refresh-market-reference.mjs` | Re-download NSE index constituents / industries (niftyindices.com) into the bundled reference file |
 | `pnpm typecheck` | TypeScript check of every package |
 | `pnpm build` | Production builds (`apps/api/dist`, `apps/worker/dist`, `apps/web/dist`) |
 | `pnpm db:migrate` | `prisma migrate deploy` (production-safe) |
@@ -113,6 +117,7 @@ All variables are listed with comments in [`.env.example`](.env.example). For pr
 | `RISK_SNAPSHOT_SECONDS` | `60` | How often broker positions are read for the daily-loss limit. |
 | `WEB_DIST_DIR` | unset | Development only: the API also serves the built SPA on its own port (see Local setup). |
 | `FRAME_ANCESTORS` | unset (same-origin only) | Development only: origins allowed to show the app in a frame (CSP `frame-ancestors`). Never set it in production. |
+| `MARKET_DATA_ENABLED` / `MARKET_NEWS_ENABLED` | `true` / `true` | Market-data worker and RSS collection. All `MARKET_*` tunables are listed in `.env.example`. |
 
 The frontend bundle contains no secrets. The browser only talks to `/api` and `/socket.io` on its own origin.
 
@@ -162,6 +167,57 @@ See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for the state machine, overlap and p
 - **Mode switch and activation**: you confirm a server-computed recipient preview. If recipients or the configuration changed after you loaded the preview, the request is rejected (`RECIPIENTS_CHANGED` / `VERSION_CONFLICT`).
 - **Quantity**: member override > account override > group default > 1×. Quantities round down to whole lots. The strictest cap wins, and an order above a cap is **blocked, not shrunk**.
 
+## Market data (informational)
+
+Market pages: **Market Overview, Indices, Stocks, Top Gainers & Losers, Market Heatmap, Sector Analysis, Watchlists, Market News, Market Alerts**, plus market cards on the Dashboard. They are informational: nothing on these pages places, modifies or cancels orders, and indicators never trigger trades.
+
+**Source.** Quotes and candles come from the Angel One SmartAPI market feed of **one Angel One account you choose in Settings → Market data**. Any role works (master or child), and the account only reads market data. Until a connected account is chosen, every market page says *Market data source not configured* and shows no prices. Nothing is simulated or hardcoded.
+
+**What SmartAPI provides, and what is shown as "not available":**
+
+| Data | Provider | Notes |
+|---|---|---|
+| LTP, OHLC, prev close, volume, VWAP (avg traded price), buy/sell qty | SmartAPI WebSocket 2.0 (QUOTE mode) and Market Data API (FULL) | Streamed while needed; REST refresh as fallback |
+| Best-5 depth, circuits, 52-week high/low | SnapQuote stream (detail page open) / FULL REST refresh | |
+| Historical candles (1m … 1D) | SmartAPI historical API | Fetched on demand and cached in memory (`MARKET_CANDLE_CACHE_SECONDS`); **not stored** |
+| Index constituents, NSE industry | Bundled NSE Indices Ltd. constituent lists (`scripts/refresh-market-reference.mjs`) | Sector analysis uses the NSE sectoral indices |
+| Market cap, fundamentals | — | Not provided by SmartAPI → shown as *not available*. Heatmap tiles are equal-sized for that reason |
+| News | Publisher and exchange RSS feeds (ET, Mint, Business Standard, RBI, NSE, BSE) | Headline, source, time and link only; no article text is copied |
+
+**Freshness labels** (every quote shows its received time):
+- **Live** — received recently while the market is open (≤ 30 s for stream ticks, ≤ 2 min for REST).
+- **Stale** — older than that, or from a previous session while the market is open. Panels also show a banner when the feed stops or degrades.
+- **Cached** — the market is closed; the values are the last ones received.
+The market calendar is the bundled NSE 2026 holiday list (`MARKET_EXTRA_HOLIDAYS` adds more).
+
+**Architecture.**
+```
+Angel SmartAPI ──WS 2.0 / REST──▶ market-worker ──▶ market_data_snapshots (1 row per instrument)
+                                     │  ├─ market alerts (evaluated server-side; browser can be closed)
+                                     │  └─ RSS → market_news (headlines only, 7-day retention)
+                                     └─ NOTIFY ct_market ──▶ API (Socket.IO) ──▶ only the sockets that subscribed
+```
+- The market worker is a **separate process** from the copy worker, with its own advisory lock and heartbeat. Stopping it never affects copy trading, and it never pauses LIVE configurations.
+- **Subscription demand.** It streams tracked indices always, instruments with enabled market alerts always, and instruments on screen while a page is open (`market_subscriptions`, 2-minute TTL per socket). The index-constituent universe streams only while a Movers/Heatmap/Sectors/Stocks view is open. The SmartAPI cap of 1000 tokens per session is respected in that priority order.
+- Rate limits: quotes ≈ 1 request/s with 50 tokens each; historical ≤ 3 requests/s. On a disconnect it reconnects with backoff and falls back to REST polling (`POLLING` / `DEGRADED` states are shown in the UI).
+- Storage: one latest-value row per instrument (no tick history), headlines for 7 days, watchlists and alerts. Candles are not persisted.
+
+**Market alerts.** The supported alert types are:
+- price above / below;
+- % move from previous close (up, down or either);
+- day-high breakout / day-low breakdown (optional % buffer);
+- index level crossing;
+- volume above.
+
+Each alert fires **at most once per trading session per arming**, enforced by a unique key, so a worker restart cannot duplicate it. *Once* alerts stop after firing and can be re-armed. *Daily* alerts re-arm each session. Alerts are evaluated only on fresh quotes from the current session and expire automatically. They are delivered in-app (toast, history, unread badge).
+
+**Endpoints** (all under `/api/v1`, authenticated):
+- `/market/indices[/:symbol[/history]]`
+- `/market/stocks`, `/market/stocks/search`, `/market/stocks/:symbol[/quote|/history]`
+- `/market/gainers`, `/market/losers`, `/market/most-active`, `/market/heatmap`, `/market/sectors`, `/market/news`, `/market/status`, `/market/settings`
+- `/watchlists[/:id[/stocks[/:stockId]]]`
+- `/market-alerts[/:id]`, `/market-alerts/history`
+
 ## Deployment (VPS)
 
 Use the files in `infra/`:
@@ -184,6 +240,7 @@ Use the files in `infra/`:
    ```bash
    systemctl daemon-reload
    systemctl enable --now copy-desk-api copy-desk-worker copy-desk-backup.timer
+   systemctl enable --now copy-desk-market   # optional: market data (independent of copy trading)
    ```
    PM2 is an alternative: `infra/deployment/ecosystem.config.cjs`.
 7. **Deploy and update**: `./infra/deployment/deploy.sh` installs, runs the tests (if `TEST_DATABASE_URL` is set), builds, backs up, migrates, publishes the SPA, restarts the services and checks `/api/v1/readiness`.
@@ -228,6 +285,9 @@ Recommended first run (spec §14, Phase 7):
 
 ## Known limitations
 
+- **Market data has only been tested against recorded packet layouts and mocks.** The WebSocket 2.0 binary parser follows Angel's published layout; the best-5 buy/sell side flag is sanity-checked (bids below asks) because SDK samples label it inconsistently. Verify against a live SnapQuote once you connect an account.
+- **Market data uses one Angel One account's market feed.** The session expires daily like trading sessions; reconnect it on **Accounts**. Check Angel's API terms for personal use of market data.
+- **Market cap, fundamentals and news are not available from SmartAPI.** The UI shows them as unavailable rather than estimating them. News comes from public RSS feeds as headline + link only.
 - **The Zerodha, Upstox, Fyers and Dhan adapters have only been tested against mock servers** built from their public documentation (October 2026). Verify each with one small LIVE order before relying on it.
 - **Cross-broker copies** match instruments by exchange token using each broker's public instrument file. Only NSE, BSE, NFO and BFO are supported across brokers; anything that can't be mapped is rejected for that child (never guessed).
 - **Zerodha, Upstox and Fyers require a browser login every trading day** (broker rule: no password/TOTP login for apps). Fyers can renew for ~15 days with a stored PIN. Masters at these brokers stop being watched once their session expires, so log in before market open.

@@ -5,7 +5,7 @@ import { defineConfig } from 'tsup';
  * third-party packages stay external and are resolved from node_modules at runtime.
  */
 export default defineConfig({
-  entry: ['src/worker.ts'],
+  entry: ['src/worker.ts', 'src/market-worker.ts'],
   format: ['esm'],
   platform: 'node',
   target: 'node20',

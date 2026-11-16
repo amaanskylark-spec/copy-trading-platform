@@ -19,7 +19,8 @@
     "test": "vitest run",
     "test:unit": "vitest run tests/unit",
     "test:integration": "vitest run tests/integration tests/failure-recovery tests/e2e",
-    "db:migrate:test": "bash scripts/migrate-test-db.sh"
+    "db:migrate:test": "bash scripts/migrate-test-db.sh",
+    "dev:market": "pnpm --filter @ct/worker dev:market"
   },
   "devDependencies": {
     "@types/node": "^20.14.0",
@@ -34,6 +35,7 @@
     "supertest": "^7.0.0",
     "@types/supertest": "^6.0.2",
     "pg": "^8.13.1",
-    "@types/pg": "^8.11.10"
+    "@types/pg": "^8.11.10",
+    "@ct/market-data": "workspace:*"
   }
 }

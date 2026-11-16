@@ -8,7 +8,10 @@
     "start": "dotenv -e ../../.env -- tsx src/worker.ts",
     "build": "tsup",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "start:prod": "node --enable-source-maps dist/worker.js"
+    "start:prod": "node --enable-source-maps dist/worker.js",
+    "dev:market": "dotenv -e ../../.env -- tsx watch src/market-worker.ts",
+    "start:market": "dotenv -e ../../.env -- tsx src/market-worker.ts",
+    "start:market:prod": "node --enable-source-maps dist/market-worker.js"
   },
   "dependencies": {
     "@ct/broker-adapter": "workspace:*",
@@ -16,7 +19,9 @@
     "@ct/engine": "workspace:*",
     "@ct/shared": "workspace:*",
     "@prisma/client": "5.22.0",
-    "pg": "^8.13.1"
+    "pg": "^8.13.1",
+    "@ct/market-data": "workspace:*",
+    "axios": "^1.7.9"
   },
   "devDependencies": {
     "dotenv-cli": "^7.4.2",

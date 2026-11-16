@@ -14,3 +14,4 @@ export * from './master-watcher.js';
 export * from './configuration-service.js';
 export * from './simulator.js';
 export * from './risk-snapshots.js';
+export * from './market-source.js';

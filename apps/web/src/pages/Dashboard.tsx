@@ -5,6 +5,7 @@ import { useResource } from '../lib/hooks';
 import type { DashboardSummary, Task } from '../lib/types';
 import { fmtAgo, fmtTime, humanize } from '../lib/format';
 import { TaskChart } from '../components/TaskChart';
+import { DashboardMarket } from '../components/market/DashboardMarket';
 import { Badge, Callout, ConnectionBadge, EmptyState, ErrorBanner, ExecutionBadge, Loading, ModeBadge, PageHeader, Panel, SideBadge, Stat, Table, TaskStatusBadge, Td, Th } from '../components/ui';
 
 const PROBLEM = ['REJECTED', 'FAILED', 'UNKNOWN'];
@@ -40,6 +41,8 @@ export function DashboardPage() {
           No heartbeat {s.worker.lastSeen ? `since ${fmtAgo(s.worker.lastSeen)}` : 'received'}. Master orders are not being copied. When it restarts, live configurations stay paused until you re-activate them, and master orders placed while it was down are not copied.
         </Callout>
       )}
+
+      <DashboardMarket />
 
       <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
         <Stat label="Active configs" value={active.length} hint={`${s.configurations.length} total`} tone={active.length ? 'good' : 'default'} />

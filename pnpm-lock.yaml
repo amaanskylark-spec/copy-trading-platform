@@ -17,6 +17,9 @@ importers:
       '@ct/engine':
         specifier: workspace:*
         version: link:packages/engine
+      '@ct/market-data':
+        specifier: workspace:*
+        version: link:packages/market-data
       '@ct/shared':
         specifier: workspace:*
         version: link:packages/shared
@@ -59,6 +62,9 @@ importers:
       '@ct/engine':
         specifier: workspace:*
         version: link:../../packages/engine
+      '@ct/market-data':
+        specifier: workspace:*
+        version: link:../../packages/market-data
       '@ct/shared':
         specifier: workspace:*
         version: link:../../packages/shared
@@ -184,12 +190,18 @@ importers:
       '@ct/engine':
         specifier: workspace:*
         version: link:../../packages/engine
+      '@ct/market-data':
+        specifier: workspace:*
+        version: link:../../packages/market-data
       '@ct/shared':
         specifier: workspace:*
         version: link:../../packages/shared
       '@prisma/client':
         specifier: 5.22.0
         version: 5.22.0(prisma@5.22.0)
+      axios:
+        specifier: ^1.7.9
+        version: 1.20.0
       pg:
         specifier: ^8.13.1
         version: 8.23.1
@@ -263,6 +275,25 @@ importers:
       '@types/pg':
         specifier: ^8.11.10
         version: 8.23.1
+
+  packages/market-data:
+    dependencies:
+      '@ct/broker-adapter':
+        specifier: workspace:*
+        version: link:../broker-adapter
+      '@ct/shared':
+        specifier: workspace:*
+        version: link:../shared
+      axios:
+        specifier: ^1.7.9
+        version: 1.20.0
+      ws:
+        specifier: ^8.18.0
+        version: 8.22.0
+    devDependencies:
+      '@types/ws':
+        specifier: ^8.5.13
+        version: 8.18.2
 
   packages/shared:
     dependencies:

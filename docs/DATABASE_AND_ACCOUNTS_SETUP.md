@@ -13,6 +13,7 @@ This one document takes you from an empty machine to a working copy setup:
 | [6. Create groups](#part-6--create-groups) | e.g. *My Family*, *Plan 1*, *Plan 2* | 5 min |
 | [7. Create a copy configuration and test it](#part-7--create-a-copy-configuration-and-test-it-in-paper) | Choose recipients, activate in PAPER, test | 10 min |
 | [8. Risk limits and kill switch](#part-8--risk-limits-and-the-kill-switch) | Server-enforced safety | 5 min |
+| [8B. Market data (optional)](#part-8b--market-data-optional) | Live index/stock prices, watchlists, market alerts, news | 5 min |
 | [9. Backups](#part-9--backups-and-restore) | Local or Supabase | 5 min |
 | [10. Troubleshooting](#part-10--troubleshooting) | Common errors and fixes | — |
 | [Appendix A: do it all through the API](#appendix-a--do-everything-through-the-api) | One script, or curl commands | — |
@@ -454,6 +455,38 @@ Neither one closes positions or cancels open orders. Manage those in the broker.
 
 ---
 
+## Part 8B — Market data (optional)
+
+The **Markets** pages work alongside copy trading but never touch it:
+- Market Overview, Indices, Stocks, Top Gainers & Losers, Heatmap, Sector Analysis, Watchlists, Market News and Market Alerts;
+- market cards on the Dashboard.
+
+1. **Start the market-data worker.**
+   - Development: `pnpm dev:market`.
+   - VPS: `systemctl enable --now copy-desk-market`.
+   - PM2: the entry is in `ecosystem.config.cjs`.
+
+   It is a separate process. Stopping it doesn't affect copy trading.
+2. **Connect an Angel One account** on **Accounts** (Part 4). Any role works. It only *reads* market data with it.
+3. **Settings → Market data source**: pick that account and click **Save**. Within a few seconds, the feed badge changes to **Streaming**.
+4. Open **Market Overview**. Every value shows when it was received:
+   - **Live**: fresh, market open.
+   - **Stale**: older, or the feed is interrupted.
+   - **Cached**: market closed, last values received.
+
+Without step 3, market pages say *Market data source not configured* and show no prices. Nothing is simulated.
+
+The Angel session expires daily, as it does for trading. Reconnect it on **Accounts**, and the market feed resumes on its own. News headlines (RSS: ET, Mint, Business Standard, RBI, NSE, BSE) are collected even without an Angel account. Market alerts are checked on the server, so you get them in-app even if the browser was closed when they fired.
+
+| Symptom | Fix |
+|---|---|
+| Badge **Not configured** | Settings → Market data source → choose a connected Angel One account |
+| Badge **Worker offline** | Start `pnpm dev:market` / `systemctl start copy-desk-market` |
+| Badge **Waiting for session** | The chosen Angel account is disconnected or expired → reconnect it on Accounts |
+| Charts say *Chart unavailable* / 429 | Not configured, or SmartAPI's historical rate limit (3/s, 120/min) was hit; retry shortly |
+
+---
+
 ## Part 9 — Backups and restore
 
 ### Local PostgreSQL
@@ -513,6 +546,7 @@ BACKUP_SCHEMA=public DATABASE_URL="<session-pooler-url>" ./infra/deployment/back
 | After a worker restart, LIVE configurations are paused | Safety rule: no automatic resume of live trading | Review the preview and re-activate |
 | Broker credentials stopped working after a restore or new server | `CREDENTIALS_ENCRYPTION_KEY` differs | Restore the original key, or re-enter the credentials for each account |
 | `readiness` says `"worker":{"healthy":false}` | Worker not running | Start `pnpm dev:worker`, or `systemctl start copy-desk-worker` |
+| Market pages show *not configured* / *worker stopped* | Market data is optional and set up separately | See [Part 8B](#part-8b--market-data-optional) |
 
 ---
 

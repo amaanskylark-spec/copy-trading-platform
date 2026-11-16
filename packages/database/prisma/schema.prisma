@@ -169,6 +169,9 @@ model User {
   tradingControl     TradingControl?
   alerts             Alert[]
   copyEvents         CopyEvent[]
+  watchlists         Watchlist[]
+  marketAlerts       MarketAlert[]
+  marketAlertHistory MarketAlertHistory[]
 
   @@map("users")
 }
@@ -239,6 +242,7 @@ model BrokerAccount {
   riskSnapshots      DailyRiskSnapshot[]
   masterOrderUpdates MasterOrderUpdate[]
 
+  marketDataConfigs MarketDataConfig[]
   @@unique([userId, broker, clientCode])
   @@index([userId, accountRole])
   @@map("broker_accounts")
@@ -702,4 +706,253 @@ model PaperBrokerOrder {
 
   @@index([clientCode])
   @@map("paper_broker_orders")
+}
+
+
+// ─────────────────────────── Market data (separate from copy trading) ───────────────────────────
+// Written by the market-data worker, read by the API. Nothing here is read by the copy engine.
+
+enum MarketInstrumentKind {
+  STOCK
+  INDEX
+}
+
+enum MarketDataSource {
+  STREAM
+  REST
+}
+
+enum MarketAlertType {
+  PRICE_ABOVE
+  PRICE_BELOW
+  PERCENT_CHANGE
+  DAY_HIGH_BREAKOUT
+  DAY_LOW_BREAKDOWN
+  INDEX_LEVEL_CROSS
+  VOLUME_ABOVE
+}
+
+enum MarketAlertDirection {
+  UP
+  DOWN
+  EITHER
+}
+
+enum MarketAlertRepeat {
+  ONCE
+  DAILY
+}
+
+enum MarketAlertStatus {
+  ACTIVE
+  TRIGGERED
+  EXPIRED
+}
+
+/// Tradable universe + indices (from the provider's instrument master and the official index lists).
+model MarketInstrument {
+  exchange      String
+  token         String
+  symbol        String
+  tradingSymbol String               @map("trading_symbol")
+  name          String
+  kind          MarketInstrumentKind
+  isin          String?
+  sector        String?
+  /// Index memberships (keys such as NIFTY50, NIFTY500, NIFTYBANK) from the bundled reference lists.
+  indices       String[]
+  /// For kind = INDEX: the app's index key (NIFTY50, SENSEX, …).
+  indexKey      String?              @map("index_key")
+  updatedAt     DateTime             @updatedAt @map("updated_at")
+
+  @@id([exchange, token])
+  @@index([symbol])
+  @@index([kind])
+  @@index([indexKey])
+  @@map("market_instruments")
+}
+
+/// Latest known quote per instrument (one row each, upserted in batches — not tick history).
+model MarketDataSnapshot {
+  exchange     String
+  token        String
+  symbol       String
+  kind         MarketInstrumentKind
+  ltp          Float
+  open         Float?
+  high         Float?
+  low          Float?
+  prevClose    Float?           @map("prev_close")
+  change       Float?
+  changePct    Float?           @map("change_pct")
+  volume       BigInt?
+  avgPrice     Float?           @map("avg_price")
+  tradedValue  Float?           @map("traded_value")
+  week52High   Float?           @map("week52_high")
+  week52Low    Float?           @map("week52_low")
+  upperCircuit Float?           @map("upper_circuit")
+  lowerCircuit Float?           @map("lower_circuit")
+  totalBuyQty  Float?           @map("total_buy_qty")
+  totalSellQty Float?           @map("total_sell_qty")
+  /// Best-5 bid/ask when the instrument was streamed in SnapQuote mode or fetched in FULL mode.
+  depth        Json?
+  exchangeTime DateTime?        @map("exchange_time")
+  receivedAt   DateTime         @map("received_at")
+  source       MarketDataSource
+  /// IST trading date the values belong to (yyyy-mm-dd).
+  sessionDate  String           @map("session_date")
+
+  @@id([exchange, token])
+  @@index([receivedAt])
+  @@map("market_data_snapshots")
+}
+
+model Watchlist {
+  id        String           @id @default(uuid()) @db.Uuid
+  userId    String           @map("user_id") @db.Uuid
+  name      String
+  position  Int              @default(0)
+  createdAt DateTime         @default(now()) @map("created_at")
+  updatedAt DateTime         @updatedAt @map("updated_at")
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  stocks    WatchlistStock[]
+
+  @@unique([userId, name])
+  @@index([userId])
+  @@map("watchlists")
+}
+
+model WatchlistStock {
+  id          String    @id @default(uuid()) @db.Uuid
+  watchlistId String    @map("watchlist_id") @db.Uuid
+  exchange    String
+  token       String
+  symbol      String
+  name        String
+  position    Int       @default(0)
+  addedAt     DateTime  @default(now()) @map("added_at")
+  watchlist   Watchlist @relation(fields: [watchlistId], references: [id], onDelete: Cascade)
+
+  @@unique([watchlistId, exchange, token])
+  @@index([exchange, token])
+  @@map("watchlist_stocks")
+}
+
+model MarketAlert {
+  id                String                @id @default(uuid()) @db.Uuid
+  userId            String                @map("user_id") @db.Uuid
+  exchange          String
+  token             String
+  symbol            String
+  kind              MarketInstrumentKind
+  type              MarketAlertType
+  threshold         Float
+  direction         MarketAlertDirection  @default(EITHER)
+  repeat            MarketAlertRepeat     @default(ONCE)
+  enabled           Boolean               @default(true)
+  status            MarketAlertStatus     @default(ACTIVE)
+  note              String?
+  expiresAt         DateTime?             @map("expires_at")
+  /// Day-high/low breakouts: the level recorded when the alert was armed for `referenceSession`.
+  referenceLevel    Float?                @map("reference_level")
+  referenceSession  String?               @map("reference_session")
+  lastTriggeredAt   DateTime?             @map("last_triggered_at")
+  /// Incremented whenever the user re-arms the alert, so a re-armed alert may fire again the same session.
+  armCount          Int                   @default(0) @map("arm_count")
+  /// Prevents identical alerts (same user, instrument, type, threshold, direction).
+  dedupeKey         String                @unique @map("dedupe_key")
+  createdAt         DateTime              @default(now()) @map("created_at")
+  updatedAt         DateTime              @updatedAt @map("updated_at")
+  user              User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  history           MarketAlertHistory[]
+
+  @@index([userId])
+  @@index([enabled, status])
+  @@index([exchange, token])
+  @@map("market_alerts")
+}
+
+model MarketAlertHistory {
+  id            String          @id @default(uuid()) @db.Uuid
+  alertId       String?         @map("alert_id") @db.Uuid
+  userId        String          @map("user_id") @db.Uuid
+  sessionDate   String          @map("session_date")
+  symbol        String
+  type          MarketAlertType
+  threshold     Float
+  armCount      Int             @default(0) @map("arm_count")
+  observedValue Float           @map("observed_value")
+  message       String
+  triggeredAt   DateTime        @default(now()) @map("triggered_at")
+  readAt        DateTime?       @map("read_at")
+  alert         MarketAlert?    @relation(fields: [alertId], references: [id], onDelete: SetNull)
+  user          User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// At most one trigger per alert per trading session per arming (duplicate-notification guard).
+  @@unique([alertId, sessionDate, armCount])
+  @@index([userId, triggeredAt])
+  @@map("market_alert_history")
+}
+
+/// Headlines + links from configured RSS feeds (no article bodies are stored).
+model MarketNews {
+  id          String   @id @default(uuid()) @db.Uuid
+  hash        String   @unique
+  url         String
+  title       String
+  source      String
+  feedKey     String   @map("feed_key")
+  summary     String?
+  publishedAt DateTime @map("published_at")
+  fetchedAt   DateTime @default(now()) @map("fetched_at")
+  categories  String[]
+  symbols     String[]
+
+  @@index([publishedAt])
+  @@map("market_news")
+}
+
+/// Instruments currently needed by open browser views (refreshed while the view is open).
+model MarketSubscription {
+  id        String   @id @default(uuid()) @db.Uuid
+  ownerKey  String   @map("owner_key")
+  exchange  String
+  token     String
+  mode      String
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([ownerKey, exchange, token, mode])
+  @@index([expiresAt])
+  @@map("market_subscriptions")
+}
+
+/// Deployment-wide market-data settings (single row, id = 1).
+model MarketDataConfig {
+  id              Int            @id @default(1)
+  sourceAccountId String?        @map("source_account_id") @db.Uuid
+  updatedByUserId String?        @map("updated_by_user_id") @db.Uuid
+  updatedAt       DateTime       @updatedAt @map("updated_at")
+  sourceAccount   BrokerAccount? @relation(fields: [sourceAccountId], references: [id], onDelete: SetNull)
+
+  @@map("market_data_config")
+}
+
+/// Market-data worker status (single row, id = 1). Kept apart from worker_heartbeats so the copy
+/// worker's readiness signal can never be satisfied by the market worker.
+model MarketFeedStatus {
+  id              Int       @id @default(1)
+  workerId        String    @map("worker_id")
+  provider        String
+  state           String
+  message         String?
+  subscribedCount Int       @default(0) @map("subscribed_count")
+  lastTickAt      DateTime? @map("last_tick_at")
+  lastRestAt      DateTime? @map("last_rest_at")
+  lastNewsAt      DateTime? @map("last_news_at")
+  startedAt       DateTime  @map("started_at")
+  heartbeatAt     DateTime  @map("heartbeat_at")
+  info            Json?
+
+  @@map("market_feed_status")
 }

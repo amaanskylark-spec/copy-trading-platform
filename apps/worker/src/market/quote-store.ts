@@ -51,6 +51,8 @@ export class QuoteStore {
   private dbDirty = new Set<string>();
   lastTickAt: Date | null = null;
   lastRestAt: Date | null = null;
+  /** Hook for consumers of accepted updates (paper P&L). Called synchronously, must be O(1). */
+  onUpdate: ((key: string) => void) | null = null;
 
   constructor(private readonly meta: (key: string) => InstrumentMeta | undefined) {}
 
@@ -139,6 +141,7 @@ export class QuoteStore {
     row.changePct = pctChange(row.ltp, row.prevClose);
     row.tradedValue = row.avgPrice != null && row.volume != null ? row.avgPrice * row.volume : null;
     this.rows.set(key, row);
+    this.onUpdate?.(key);
     this.notifyDirty.add(key);
     this.dbDirty.add(key);
     if (source === 'STREAM') this.lastTickAt = now;

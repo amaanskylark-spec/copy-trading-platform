@@ -48,8 +48,25 @@ const schema = z.object({
   /** Master switch for the market-data worker and live market panels. */
   MARKET_DATA_ENABLED: bool.default(true),
   ANGEL_MARKET_WS_URL: z.string().default('wss://smartapisocket.angelone.in/smart-stream'),
-  /** SmartAPI Market Data API request rate (documented ≈1 request/second). */
-  MARKET_QUOTE_RATE_PER_SEC: z.coerce.number().min(0.2).max(10).default(1),
+  /** Local cap for SmartAPI REST quotes (documented 10/s · 500/min · 5000/h per client code; we stay well below). */
+  MARKET_QUOTE_RATE_PER_SEC: z.coerce.number().min(0.2).max(10).default(2),
+  /** JSON overrides for broker REST rate-limit policies, e.g. {"ANGEL_ONE":{"quote":{"perSecond":5}}}. */
+  BROKER_RATE_LIMITS: z.string().optional(),
+  /** Keep a released market-data subscription this long before unsubscribing (avoids churn while scrolling). */
+  MARKET_UNSUBSCRIBE_GRACE_SECONDS: z.coerce.number().int().min(0).max(600).default(30),
+  /** Who keeps a live slot when the 1000-subscription cap is reached (highest first). */
+  MARKET_SUBSCRIPTION_PRIORITY: z.string().default('POSITION,ALERT,INDEX,DETAIL,VISIBLE,WATCHLIST,UNIVERSE'),
+  // ─── Paper P&L (server-side mark-to-market in the market-data worker) ───
+  PAPER_PNL_ENABLED: bool.default(true),
+  /** Throttle for P&L pushes to browsers (event-driven, coalesced). */
+  PAPER_PNL_PUBLISH_MS: z.coerce.number().int().min(200).default(1000),
+  /** Checkpoint interval for paper_pnl_snapshots (only changed accounts are written; never per tick). */
+  PAPER_PNL_SNAPSHOT_SECONDS: z.coerce.number().int().min(5).default(30),
+  /** Safety poll for new paper fills (fills also trigger an immediate reload via NOTIFY). */
+  PAPER_PNL_RELOAD_SECONDS: z.coerce.number().int().min(2).default(10),
+  /** Estimated paper charges: basis points of traded value + flat amount per filled order (both default 0). */
+  PAPER_CHARGES_BPS: z.coerce.number().min(0).max(100).default(0),
+  PAPER_CHARGES_PER_ORDER: z.coerce.number().min(0).max(1000).default(0),
   /** How often changed quotes are persisted to market_data_snapshots (latest value only). */
   MARKET_SNAPSHOT_FLUSH_MS: z.coerce.number().int().min(500).default(2000),
   /** Full REST refresh while the market is closed (last-session values). */

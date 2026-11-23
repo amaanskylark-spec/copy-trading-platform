@@ -14,6 +14,7 @@ import {
   type BrokerSessionTokens,
   type PaperOrderRecord,
   type PaperStore,
+  sharedRateLimits,
 } from '@ct/broker-adapter';
 import type { BrokerAccount, Db, Prisma, PrismaClient } from '@ct/database';
 import { decryptJson, encryptJson } from './crypto.js';
@@ -74,7 +75,11 @@ export function createBrokerRegistry(
                 error ? log.warn('instrument master load failed', { broker, exchange, error }) : log.info('instrument master loaded', { broker, exchange, rows }),
             })
           : undefined));
-  const rest = { timeoutMs: cfg.BROKER_HTTP_TIMEOUT_MS, maxOrdersPerSecond: cfg.BROKER_MAX_ORDERS_PER_SECOND };
+  // One rate-limit manager per process; env caps can only TIGHTEN the documented broker limits.
+  const rateLimits = sharedRateLimits(cfg.BROKER_RATE_LIMITS);
+  rateLimits.tighten('ANGEL_ONE', 'orders', { perSecond: cfg.ANGEL_MAX_ORDERS_PER_SECOND });
+  for (const b of ['ZERODHA', 'UPSTOX', 'FYERS', 'DHAN'] as const) rateLimits.tighten(b, 'orders', { perSecond: cfg.BROKER_MAX_ORDERS_PER_SECOND });
+  const rest = { timeoutMs: cfg.BROKER_HTTP_TIMEOUT_MS, maxOrdersPerSecond: cfg.BROKER_MAX_ORDERS_PER_SECOND, rateLimits };
   const angel = new AngelOneAdapter(
     {
       apiBase: cfg.ANGEL_API_BASE,
@@ -84,6 +89,7 @@ export function createBrokerRegistry(
       macAddress: cfg.ANGEL_MAC_ADDRESS,
       timeoutMs: cfg.ANGEL_HTTP_TIMEOUT_MS,
       maxOrdersPerSecond: cfg.ANGEL_MAX_ORDERS_PER_SECOND,
+      rateLimits,
     },
     instruments,
   );

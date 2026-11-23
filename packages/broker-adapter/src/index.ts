@@ -12,3 +12,5 @@ export * from './zerodha.js';
 export * from './upstox.js';
 export * from './fyers.js';
 export * from './dhan.js';
+export * from './rate-limit-policies.js';
+export * from './rate-limit-manager.js';

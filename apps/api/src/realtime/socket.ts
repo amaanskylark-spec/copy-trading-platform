@@ -2,8 +2,16 @@ import type { Server as HttpServer } from 'node:http';
 import { Server } from 'socket.io';
 import pg from 'pg';
 import { REALTIME_CHANNEL, type Logger } from '@ct/engine';
-import { MARKET_REALTIME_CHANNEL } from '@ct/shared';
 import { verifyAccessToken } from '../middleware/auth.js';
+
+/** An extra NOTIFY channel bridged to Socket.IO (market ticks, P&L …). */
+export interface RealtimeChannel {
+  channel: string;
+  onNotify: (payload: string) => void;
+  /** LISTEN connection state (used to decide cache TTLs and to mark data stale on the server). */
+  onListener?: (connected: boolean) => void;
+  close?: () => void;
+}
 
 /**
  * Socket.IO bridge. The worker and API publish hints through Postgres NOTIFY; this LISTENs and
@@ -12,10 +20,10 @@ import { verifyAccessToken } from '../middleware/auth.js';
  */
 export function attachRealtime(
   http: HttpServer,
-  opts: { databaseUrl: string; jwtSecret: string; corsOrigins: string[]; log: Logger; onIo?: (io: Server) => { onNotify: (payload: string) => void; close?: () => void } },
+  opts: { databaseUrl: string; jwtSecret: string; corsOrigins: string[]; log: Logger; onIo?: (io: Server) => RealtimeChannel[] },
 ) {
   const io = new Server(http, { path: '/socket.io', cors: { origin: opts.corsOrigins, credentials: true } });
-  let market: { onNotify: (payload: string) => void; close?: () => void } | null = null;
+  let channels: RealtimeChannel[] = [];
 
   io.use((socket, next) => {
     try {
@@ -32,8 +40,10 @@ export function attachRealtime(
     socket.join(`user:${socket.data.userId}`);
     socket.emit('hello', { at: new Date().toISOString() });
   });
-  // Market-data fan-out (separate channel; registered after auth middleware so sockets are authenticated).
-  market = opts.onIo?.(io) ?? null;
+  // Market-data / P&L fan-out (separate channels; registered after auth middleware so sockets are authenticated).
+  channels = opts.onIo?.(io) ?? [];
+  const byChannel = new Map(channels.map((c) => [c.channel, c]));
+  const setListener = (up: boolean) => channels.forEach((c) => c.onListener?.(up));
 
   let client: pg.Client | null = null;
   let stopped = false;
@@ -42,8 +52,9 @@ export function attachRealtime(
     client = new pg.Client({ connectionString: opts.databaseUrl.replace(/\?schema=[^&]+/, '') });
     client.on('notification', (msg) => {
       if (!msg.payload) return;
-      if (msg.channel === MARKET_REALTIME_CHANNEL) {
-        market?.onNotify(msg.payload);
+      const ch = byChannel.get(msg.channel);
+      if (ch) {
+        ch.onNotify(msg.payload);
         return;
       }
       try {
@@ -57,13 +68,15 @@ export function attachRealtime(
       opts.log.warn('realtime listener error', { err: e.message });
     });
     client.on('end', () => {
+      setListener(false);
       if (!stopped) setTimeout(() => void connect().catch(() => undefined), 2000);
     });
     try {
       await client.connect();
       await client.query(`LISTEN ${REALTIME_CHANNEL}`);
-      if (market) await client.query(`LISTEN ${MARKET_REALTIME_CHANNEL}`);
-      opts.log.info('realtime listener connected');
+      for (const c of channels) await client.query(`LISTEN ${c.channel}`);
+      setListener(true);
+      opts.log.info('realtime listener connected', { channels: [REALTIME_CHANNEL, ...channels.map((c) => c.channel)] });
     } catch (e) {
       opts.log.warn('realtime listener connect failed; retrying', { err: (e as Error).message });
       setTimeout(() => void connect().catch(() => undefined), 3000);
@@ -75,7 +88,7 @@ export function attachRealtime(
     io,
     async close() {
       stopped = true;
-      market?.close?.();
+      channels.forEach((c) => c.close?.());
       io.close();
       await client?.end().catch(() => undefined);
     },

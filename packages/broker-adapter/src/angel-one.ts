@@ -27,6 +27,8 @@ import type {
 import { BrokerError } from './errors.js';
 import { requireCanonExchange } from './canonical.js';
 import { KeyedRateLimiter } from './rate-limiter.js';
+import { Priority, RateLimitError, classifyError, type BrokerRateLimitManager } from './rate-limit-manager.js';
+import type { EndpointGroup } from './rate-limit-policies.js';
 import { generateTotp } from './totp.js';
 import type { InstrumentDirectory } from './instruments.js';
 import type {
@@ -49,6 +51,8 @@ export interface AngelOneConfig {
   macAddress: string;
   timeoutMs: number;
   maxOrdersPerSecond: number;
+  /** Central per-process rate-limit manager. When set, EVERY REST call is gated by endpoint group. */
+  rateLimits?: BrokerRateLimitManager;
 }
 
 const PATHS = {
@@ -61,6 +65,17 @@ const PATHS = {
   orderBook: '/rest/secure/angelbroking/order/v1/getOrderBook',
   positions: '/rest/secure/angelbroking/order/v1/getPosition',
 } as const;
+
+const PATH_GROUP: Record<string, EndpointGroup> = {
+  [PATHS.login]: 'login',
+  [PATHS.generateTokens]: 'session',
+  [PATHS.profile]: 'profile',
+  [PATHS.placeOrder]: 'orders',
+  [PATHS.modifyOrder]: 'orders',
+  [PATHS.cancelOrder]: 'orders',
+  [PATHS.orderBook]: 'orderBook',
+  [PATHS.positions]: 'positions',
+};
 
 const AUTH_CODES = new Set(['AG8001', 'AG8002', 'AG8003', 'AB8050', 'AB8051', 'AB1010', 'AB1011']);
 
@@ -183,6 +198,29 @@ export class AngelOneAdapter implements BrokerAdapter {
   }
 
   private async call<T>(method: 'GET' | 'POST', path: string, headers: Record<string, string>, body: unknown, mutating: boolean): Promise<T> {
+    const rl = this.cfg.rateLimits;
+    if (!rl) return this.callRaw<T>(method, path, headers, body, mutating);
+    const group = PATH_GROUP[path] ?? 'other';
+    let permit;
+    try {
+      // Orders / reconciliation reads are CRITICAL; nothing in the UI path shares these lanes.
+      permit = await rl.acquire('ANGEL_ONE', group, headers['X-PrivateKey'] || 'default', { priority: Priority.CRITICAL, maxWaitMs: mutating ? 3000 : 10_000 });
+    } catch (e) {
+      // Never sent → definitively not accepted; safe for the engine to treat as a refusal.
+      const r = e as RateLimitError;
+      throw new BrokerError('RATE_LIMITED', `Local rate limiter (${group}): ${r.message}`, { retryAfterMs: r.retryAfterMs ?? 1000 });
+    }
+    try {
+      const out = await this.callRaw<T>(method, path, headers, body, mutating);
+      permit.done({ ok: true });
+      return out;
+    } catch (e) {
+      permit.done(classifyError(e));
+      throw e;
+    }
+  }
+
+  private async callRaw<T>(method: 'GET' | 'POST', path: string, headers: Record<string, string>, body: unknown, mutating: boolean): Promise<T> {
     let res;
     try {
       res = await this.http.request({ method, url: path, headers, data: body });
@@ -193,7 +231,8 @@ export class AngelOneAdapter implements BrokerAdapter {
     const data = res.data as { status?: boolean | string; message?: string; errorcode?: string; data?: unknown } | string;
     const text = typeof data === 'string' ? data : JSON.stringify(data ?? '');
     if (status === 429 || /exceeding access rate|rate limit/i.test(text)) {
-      throw new BrokerError('RATE_LIMITED', 'Broker rate limit exceeded', { retryAfterMs: 1000 });
+      const ra = Number(res.headers?.['retry-after']);
+      throw new BrokerError('RATE_LIMITED', 'Broker rate limit exceeded', { retryAfterMs: Number.isFinite(ra) && ra > 0 ? ra * 1000 : 1000 });
     }
     // VERIFY: exact response for non-whitelisted IPs. Treated as refusal (order not placed).
     if (status === 403 && /ip/i.test(text)) throw new BrokerError('IP_NOT_ALLOWED', 'Request IP not registered with SmartAPI app');
@@ -261,6 +300,7 @@ export class AngelOneAdapter implements BrokerAdapter {
   }
 
   private async throttle(ctx: BrokerContext) {
+    if (this.cfg.rateLimits) return; // gated per request in call()
     const ok = await this.limiter.take(this.requireKey(ctx), 3000);
     if (!ok) throw new BrokerError('RATE_LIMITED', 'Local order-rate limiter: budget exhausted', { retryAfterMs: 1000 });
   }

@@ -3,15 +3,17 @@
  *
  * Uses the SAME authorised SmartAPI session as the user's connected Angel One account (JWT + feed
  * token + API key). Supported upstream features (official SmartAPI docs):
- *   - Market Data API  POST /rest/secure/angelbroking/market/v1/quote/   LTP | OHLC | FULL, ≤50 tokens, ~1 req/s
- *   - Historical API   POST /rest/secure/angelbroking/historical/v1/getCandleData  3/s · 120/min · 5000/h
- *   - WebSocket 2.0    wss://smartapisocket.angelone.in/smart-stream  ≤1000 token subscriptions per session
+ *   - Market Data API  POST /rest/secure/angelbroking/market/v1/quote/   LTP | OHLC | FULL, ≤50 tokens, 10/s · 500/min · 5000/h
+ *   - Historical API   POST /rest/secure/angelbroking/historical/v1/getCandleData  2/s · 40/min · 2000/h
+ *   - WebSocket 2.0    wss://smartapisocket.angelone.in/smart-stream  ≤3 connections per client code, ≤1000
+ *                      token+mode subscriptions per session (we use ONE connection, owned by the market worker)
+ * Limits verified 2026-11-23 (smartapi.angelone.in/docs/RateLimit); enforced by BrokerRateLimitManager lanes.
  * NOT offered by SmartAPI: news, fundamentals, market capitalisation, sector classification,
  * exchange market-status endpoint — those methods are intentionally absent.
  */
 import axios, { type AxiosInstance } from 'axios';
 import WebSocket from 'ws';
-import { TokenBucket } from '@ct/broker-adapter';
+import { BrokerRateLimitManager, Priority, RateLimitError, type PriorityLevel } from '@ct/broker-adapter';
 import type { Candle, CandleInterval, DepthLevel } from '@ct/shared';
 import { MarketDataError, type InstrumentRef, type MarketDataProvider, type ProviderCapabilities, type ProviderQuote, type StreamEvents, type StreamMode, type StreamState } from '../types.js';
 import { ANGEL_EXCHANGE_TYPE, ANGEL_MODE, parseAngelTick } from './ws-parser.js';
@@ -31,8 +33,10 @@ export interface AngelMarketConfig {
   clientPublicIp: string;
   macAddress: string;
   timeoutMs: number;
-  /** Quote endpoint requests per second (SmartAPI documents ~1/s). */
+  /** Local cap on quote requests/second (documented 10/s · 500/min · 5000/h); can only tighten the policy. */
   quoteRatePerSec?: number;
+  /** Shared per-process rate-limit manager. Quote and candle traffic use their own lanes (never the order lane). */
+  rateLimits?: BrokerRateLimitManager;
 }
 
 /** Maximum calendar days per getCandleData request (SmartAPI documentation). */
@@ -113,8 +117,9 @@ export class AngelMarketProvider implements MarketDataProvider {
   };
 
   private http: AxiosInstance;
-  private quoteBucket: TokenBucket;
-  private candleBuckets = [new TokenBucket(3, 3), new TokenBucket(2, 60), new TokenBucket(5000 / 3600, 300)];
+  readonly rateLimits: BrokerRateLimitManager;
+  /** REST requests actually sent (measured API usage). */
+  readonly usage = { quoteRequests: 0, quoteInstruments: 0, candleRequests: 0 };
   private stream: AngelStream | null = null;
 
   constructor(
@@ -122,7 +127,8 @@ export class AngelMarketProvider implements MarketDataProvider {
     private readonly session: () => AngelMarketSession | null,
   ) {
     this.http = axios.create({ baseURL: cfg.apiBase, timeout: cfg.timeoutMs, validateStatus: () => true });
-    this.quoteBucket = new TokenBucket(cfg.quoteRatePerSec ?? 1, 1);
+    this.rateLimits = cfg.rateLimits ?? new BrokerRateLimitManager();
+    if (cfg.quoteRatePerSec) this.rateLimits.tighten('ANGEL_ONE', 'quote', { perSecond: cfg.quoteRatePerSec });
   }
 
   get unavailableReason(): string | undefined {
@@ -162,7 +168,10 @@ export class AngelMarketProvider implements MarketDataProvider {
     }
     const data = res.data as { status?: boolean; message?: string; errorcode?: string; data?: unknown } | string;
     const text = typeof data === 'string' ? data : JSON.stringify(data ?? '');
-    if (res.status === 429 || /access rate|rate limit/i.test(text)) throw new MarketDataError('RATE_LIMITED', 'SmartAPI rate limit reached', 1500);
+    if (res.status === 429 || /access rate|rate limit/i.test(text)) {
+      const ra = Number((res.headers as Record<string, unknown> | undefined)?.['retry-after']);
+      throw new MarketDataError('RATE_LIMITED', 'SmartAPI rate limit reached', Number.isFinite(ra) && ra > 0 ? ra * 1000 : 1500);
+    }
     if (res.status === 401 || res.status === 403 || (typeof data === 'object' && /AG8001|AG8002|AG8003|Invalid Token/i.test(`${data?.errorcode} ${data?.message}`))) {
       throw new MarketDataError('AUTH', 'SmartAPI session rejected — reconnect the market-data account');
     }
@@ -172,15 +181,37 @@ export class AngelMarketProvider implements MarketDataProvider {
     return data.data as T;
   }
 
-  /** Market Data API. Batches of ≤50 tokens, throttled to the documented request rate. */
-  async getQuotes(refs: InstrumentRef[], mode: 'LTP' | 'OHLC' | 'FULL' = 'FULL'): Promise<ProviderQuote[]> {
+  private laneKey() {
+    return this.session()?.apiKey || 'default';
+  }
+
+  /** Run a market-data REST call through the central rate-limit manager (safe retries: reads only). */
+  private gated<T>(group: 'quote' | 'candles', fn: () => Promise<T>, opts: { priority?: PriorityLevel; signal?: AbortSignal; maxWaitMs?: number } = {}): Promise<T> {
+    return this.rateLimits
+      .run('ANGEL_ONE', group, this.laneKey(), fn, { retry: 'safe', maxRetries: 2, priority: opts.priority ?? Priority.NORMAL, signal: opts.signal, maxWaitMs: opts.maxWaitMs ?? 30_000 })
+      .catch((e) => {
+        if (e instanceof RateLimitError) throw new MarketDataError('RATE_LIMITED', e.message, e.retryAfterMs);
+        throw e;
+      });
+  }
+
+  /** Market Data API. Batches of ≤50 tokens (documented maximum), gated by the 'quote' lane. */
+  async getQuotes(refs: InstrumentRef[], mode: 'LTP' | 'OHLC' | 'FULL' = 'FULL', opts: { priority?: PriorityLevel; signal?: AbortSignal } = {}): Promise<ProviderQuote[]> {
     const out: ProviderQuote[] = [];
-    for (let i = 0; i < refs.length; i += 50) {
-      const batch = refs.slice(i, i + 50);
+    const max = this.rateLimits.policy('ANGEL_ONE', 'quote')?.batchMax ?? 50;
+    for (let i = 0; i < refs.length; i += max) {
+      const batch = refs.slice(i, i + max);
       const exchangeTokens: Record<string, string[]> = {};
       for (const r of batch) (exchangeTokens[r.exchange] ??= []).push(r.token);
-      if (!(await this.quoteBucket.take(30_000))) throw new MarketDataError('RATE_LIMITED', 'Quote throttle wait exceeded');
-      const data = await this.post<{ fetched?: Array<Record<string, unknown>> }>(QUOTE_PATH, { mode, exchangeTokens });
+      const data = await this.gated(
+        'quote',
+        () => {
+          this.usage.quoteRequests++;
+          this.usage.quoteInstruments += batch.length;
+          return this.post<{ fetched?: Array<Record<string, unknown>> }>(QUOTE_PATH, { mode, exchangeTokens });
+        },
+        opts,
+      );
       for (const r of data?.fetched ?? []) out.push(mapAngelQuote(r, mode));
     }
     return out;
@@ -202,8 +233,10 @@ export class AngelMarketProvider implements MarketDataProvider {
     for (let s = from.getTime(); s < to.getTime(); s += maxMs) windows.push([new Date(s), new Date(Math.min(to.getTime(), s + maxMs - 60_000))]);
     const rows: Candle[] = [];
     for (const [a, b] of windows) {
-      for (const bucket of this.candleBuckets) if (!(await bucket.take(20_000))) throw new MarketDataError('RATE_LIMITED', 'Historical-data throttle wait exceeded');
-      const data = await this.post<unknown[] | null>(CANDLE_PATH, { exchange: ref.exchange, symboltoken: ref.token, interval, fromdate: angelDate(a), todate: angelDate(b) });
+      const data = await this.gated('candles', () => {
+        this.usage.candleRequests++;
+        return this.post<unknown[] | null>(CANDLE_PATH, { exchange: ref.exchange, symboltoken: ref.token, interval, fromdate: angelDate(a), todate: angelDate(b) });
+      }, { maxWaitMs: 20_000 });
       for (const r of (data ?? []) as unknown[][]) {
         const t = Date.parse(String(r[0]));
         if (!Number.isFinite(t)) continue;

@@ -10,6 +10,7 @@
 import type { Db } from '@ct/database';
 import { INDICES } from '@ct/shared';
 import type { InstrumentRef, StreamMode } from '@ct/market-data';
+import type { ConsumerItem } from '../market-data/subscription-manager.js';
 
 export const UNIVERSE_GROUP = 'UNIVERSE';
 
@@ -53,4 +54,28 @@ export async function computeDemand(db: Db, universe: InstrumentRef[], max: numb
   if (universeActive) for (const r of universe) add(r, 'QUOTE');
   const capped = new Map([...desired.entries()].slice(0, max));
   return { desired: capped, snapKeys, universeActive, counts: { indices: INDICES.length, snap: snapKeys.size, alerts: alerts.length, views, universe: desired.size - before } };
+}
+
+/**
+ * Consumers for the central MarketDataSubscriptionManager, grouped by the producer that owns them.
+ * (Open paper positions are added separately by the PaperPnLService — it knows them in memory.)
+ */
+export async function collectConsumers(db: Db, universe: InstrumentRef[], now = new Date()): Promise<{ indices: ConsumerItem[]; alerts: ConsumerItem[]; frontend: ConsumerItem[]; universeActive: boolean }> {
+  await db.marketSubscription.deleteMany({ where: { expiresAt: { lt: now } } });
+  const [subs, alerts] = await Promise.all([
+    db.marketSubscription.findMany({ where: { expiresAt: { gte: now } }, select: { ownerKey: true, exchange: true, token: true, mode: true } }),
+    db.marketAlert.findMany({ where: { enabled: true, status: 'ACTIVE' }, select: { id: true, exchange: true, token: true } }),
+  ]);
+  const indices: ConsumerItem[] = INDICES.map((i) => ({ consumerId: 'system:index-cards', kind: 'INDEX', ref: { exchange: i.exchange, token: i.token }, mode: 'QUOTE' }));
+  const alertItems: ConsumerItem[] = alerts.map((a) => ({ consumerId: `alert:${a.id}`, kind: 'ALERT', ref: { exchange: a.exchange, token: a.token }, mode: 'QUOTE' }));
+  const frontend: ConsumerItem[] = [];
+  let universeActive = false;
+  for (const s of subs) {
+    if (s.mode === 'GROUP' && s.token === UNIVERSE_GROUP) {
+      universeActive = true;
+      for (const r of universe) frontend.push({ consumerId: s.ownerKey, kind: 'UNIVERSE', ref: r, mode: 'QUOTE' });
+    } else if (s.mode === 'SNAP') frontend.push({ consumerId: s.ownerKey, kind: 'DETAIL', ref: { exchange: s.exchange, token: s.token }, mode: 'SNAP' });
+    else if (s.mode === 'QUOTE') frontend.push({ consumerId: s.ownerKey, kind: 'VISIBLE', ref: { exchange: s.exchange, token: s.token }, mode: 'QUOTE' });
+  }
+  return { indices, alerts: alertItems, frontend, universeActive };
 }

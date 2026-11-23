@@ -8,12 +8,22 @@
  * Loops:
  *   universe   public instrument master → market_instruments (every MARKET_INSTRUMENT_REFRESH_HOURS)
  *   source     read the designated Angel One account's SmartAPI session (read-only)
- *   demand     decide what to stream (indices, open views, alerts; universe only while needed)
+ *   demand     MarketDataSubscriptionManager: every consumer (positions, alerts, index cards, visible rows,
+ *              detail pages) is reference-counted in ONE registry; the stream gets the ranked, capped set
  *   rest       REST quotes: last-session values when closed, gap fill, polling fallback when the stream is down
  *   flush      changed quotes → NOTIFY ct_market (live UI) and → market_data_snapshots (latest value only)
  *   alerts     evaluate market alerts on the server (works with every browser closed)
  *   news       RSS headlines → market_news
- *   status     market_feed_status heartbeat
+ *   status     market_feed_status heartbeat (+ subscription, rate-limit and P&L health)
+ *   pnl        PaperPnLService: mark-to-market of paper positions on every quote, pushed via NOTIFY ct_pnl
+ *   checkpoint paper_pnl_snapshots (changed accounts only, every PAPER_PNL_SNAPSHOT_SECONDS)
+ *
+ * Process ownership: this worker is the ONLY process that talks to the broker market-data
+ * WebSocket / quote REST. Inter-process delivery is explicit and PostgreSQL-only:
+ *   API → worker   market_subscriptions rows (browser demand, TTL) + NOTIFY ct_market_demand (wake-up)
+ *   worker → API   NOTIFY ct_market (quote ticks), NOTIFY ct_pnl (P&L), market_data_snapshots,
+ *                  paper_pnl_snapshots, market_feed_status
+ *   trading worker → this worker   orders table (paper fills) + NOTIFY ct_realtime (wake-up)
  *
  * Only one instance is active at a time (Postgres advisory lock).
  */
@@ -23,9 +33,14 @@ import pg from 'pg';
 import { getPrisma, disconnectPrisma, type Prisma } from '@ct/database';
 import { createLogger, loadEngineConfig, loadMarketSource, marketExtraHolidays, type MarketSource } from '@ct/engine';
 import { AngelMarketProvider, MarketDataError, type InstrumentRef, type StreamState } from '@ct/market-data';
-import { marketStatus, istParts, type FeedState } from '@ct/shared';
+import { BrokerRateLimitManager, Priority } from '@ct/broker-adapter';
+import { marketStatus, istParts, MARKET_DEMAND_CHANNEL, type FeedState } from '@ct/shared';
+import { REALTIME_CHANNEL } from '@ct/engine';
 import { QuoteStore, loadSnapshots } from './market/quote-store.js';
-import { computeDemand, type Demand } from './market/demand.js';
+import { collectConsumers, type Demand } from './market/demand.js';
+import { MarketDataSubscriptionManager, parsePriority } from './market-data/subscription-manager.js';
+import { PaperPnLService } from './paper-pnl/service.js';
+import { restoreSubscriptions } from './recovery/restore.js';
 import { newAlertRunnerState, runAlertCycle } from './market/alerts-runner.js';
 import { refreshNews, resolveFeeds, type FeedResult } from './market/news-runner.js';
 import { refreshUniverse, universeAgeHours } from './market/universe.js';
@@ -64,22 +79,51 @@ async function main() {
 
   // ── State ──
   const instruments = new Map<string, { symbol: string; kind: 'STOCK' | 'INDEX' }>();
+  const tokenBySymbol = new Map<string, string>();
   let universe: InstrumentRef[] = [];
   const loadInstruments = async () => {
     const rows = await db.marketInstrument.findMany({ select: { exchange: true, token: true, symbol: true, kind: true, indices: true } });
     instruments.clear();
+    tokenBySymbol.clear();
     universe = [];
     for (const r of rows) {
       instruments.set(`${r.exchange}:${r.token}`, { symbol: r.symbol, kind: r.kind });
+      tokenBySymbol.set(`${r.exchange}:${r.symbol.toUpperCase()}`, r.token);
       if (r.kind === 'STOCK' && r.indices.length) universe.push({ exchange: r.exchange, token: r.token });
     }
   };
   const store = new QuoteStore((k) => instruments.get(k));
   let source: MarketSource = { configured: false, account: null, session: null, reason: 'Starting…' };
+  // Market-data REST lanes (quote) live only in this process; the order lanes live in the trading worker.
+  const rateLimits = BrokerRateLimitManager.fromEnv(cfg.BROKER_RATE_LIMITS);
   const provider = new AngelMarketProvider(
-    { apiBase: cfg.ANGEL_API_BASE, wsUrl: cfg.ANGEL_MARKET_WS_URL, clientLocalIp: cfg.ANGEL_CLIENT_LOCAL_IP, clientPublicIp: cfg.ANGEL_CLIENT_PUBLIC_IP, macAddress: cfg.ANGEL_MAC_ADDRESS, timeoutMs: cfg.ANGEL_HTTP_TIMEOUT_MS, quoteRatePerSec: cfg.MARKET_QUOTE_RATE_PER_SEC },
+    { apiBase: cfg.ANGEL_API_BASE, wsUrl: cfg.ANGEL_MARKET_WS_URL, clientLocalIp: cfg.ANGEL_CLIENT_LOCAL_IP, clientPublicIp: cfg.ANGEL_CLIENT_PUBLIC_IP, macAddress: cfg.ANGEL_MAC_ADDRESS, timeoutMs: cfg.ANGEL_HTTP_TIMEOUT_MS, quoteRatePerSec: cfg.MARKET_QUOTE_RATE_PER_SEC, rateLimits },
     () => source.session,
   );
+  const wsPolicy = rateLimits.policies.ANGEL_ONE.websocket;
+  const manager = new MarketDataSubscriptionManager({
+    provider: provider.id,
+    capacity: Math.min(cfg.MARKET_STREAM_MAX_SUBSCRIPTIONS, wsPolicy?.maxSubscriptionsPerConnection ?? 1000),
+    graceMs: cfg.MARKET_UNSUBSCRIBE_GRACE_SECONDS * 1000,
+    priority: parsePriority(cfg.MARKET_SUBSCRIPTION_PRIORITY),
+  });
+  const status = () => marketStatus(new Date(), holidays);
+  const pnl = cfg.PAPER_PNL_ENABLED
+    ? new PaperPnLService({
+        db,
+        quote: (k) => store.get(k),
+        status,
+        resolveToken: (exchange, symbol) => tokenBySymbol.get(`${exchange}:${symbol.toUpperCase().replace(/-EQ$/, '')}`) ?? null,
+        notify: async (channel, payload) => {
+          await db.$executeRaw`SELECT pg_notify(${channel}, ${payload})`;
+        },
+        charges: { bps: cfg.PAPER_CHARGES_BPS, perOrder: cfg.PAPER_CHARGES_PER_ORDER },
+        publishMs: cfg.PAPER_PNL_PUBLISH_MS,
+        epoch: startedAt.getTime(),
+        log,
+      })
+    : null;
+  store.onUpdate = pnl ? (k) => pnl.onQuote(k) : null;
   let streamOn = false;
   let streamState: StreamState = 'IDLE';
   let streamDetail: string | null = null;
@@ -109,6 +153,20 @@ async function main() {
 
   await loadInstruments();
   store.load(await loadSnapshots(db));
+  // Restart recovery: positions (from fills), alerts, index cards and live browser demand are
+  // registered before the stream connects. Valuation never waits for a browser.
+  const restored = await restoreSubscriptions(db, manager, pnl, universe);
+  log.info('market subscriptions restored', restored);
+
+  // Wake-ups over PostgreSQL NOTIFY (the payload is only a hint; state is read from tables).
+  let demandDirty = true;
+  let fillsDirty = false;
+  lockClient.on('notification', (m) => {
+    if (m.channel === MARKET_DEMAND_CHANNEL) demandDirty = true;
+    else if (m.channel === REALTIME_CHANNEL) fillsDirty = true;
+  });
+  await lockClient.query(`LISTEN ${MARKET_DEMAND_CHANNEL}`);
+  if (pnl) await lockClient.query(`LISTEN ${REALTIME_CHANNEL}`);
 
   // ── Loop plumbing (same pattern as the copy worker) ──
   let stopping = false;
@@ -135,8 +193,6 @@ async function main() {
     );
   };
 
-  const status = () => marketStatus(new Date(), holidays);
-
   loop('universe', 60_000, async () => {
     if ((await universeAgeHours(db)) < cfg.MARKET_INSTRUMENT_REFRESH_HOURS) return;
     const r = await refreshUniverse(db);
@@ -160,9 +216,26 @@ async function main() {
     feedToken = ft;
   });
 
-  loop('demand', 5_000, async () => {
+  let lastDemandAt = 0;
+  loop('demand', 500, async () => {
+    // Re-sync at least every 5 s, immediately when the API signals new browser demand.
+    if (!demandDirty && Date.now() - lastDemandAt < 5_000) return;
+    demandDirty = false;
+    lastDemandAt = Date.now();
     const st = status();
-    demand = await computeDemand(db, universe, cfg.MARKET_STREAM_MAX_SUBSCRIPTIONS);
+    const c = await collectConsumers(db, universe);
+    manager.syncSource('indices', c.indices);
+    manager.syncSource('alerts', c.alerts);
+    manager.syncSource('frontend', c.frontend);
+    if (pnl) manager.syncSource('positions', pnl.consumers());
+    const desired = manager.desired();
+    const ms = manager.status();
+    demand = {
+      desired,
+      snapKeys: new Set([...desired].filter(([, v]) => v.mode === 'SNAP').map(([k]) => k)),
+      universeActive: c.universeActive,
+      counts: { indices: ms.instrumentsByKind.INDEX ?? 0, snap: ms.instrumentsByKind.DETAIL ?? 0, alerts: ms.instrumentsByKind.ALERT ?? 0, views: ms.instrumentsByKind.VISIBLE ?? 0, universe: ms.instrumentsByKind.UNIVERSE ?? 0 },
+    };
     if (fetchedSession !== st.sessionDate) {
       fetchedThisSession.clear();
       fetchedSession = st.sessionDate;
@@ -226,14 +299,18 @@ async function main() {
       lastFullAt = now;
     }
     if (!keys.size) return;
-    const refs = [...keys].map((k) => {
+    // Backend needs (positions, alerts, index cards) first and at HIGH priority; UI-only rows are LOW
+    // priority and may only use part of the quote budget.
+    const backendKey = (k: string) => [...(manager.get(k)?.consumers.values() ?? [])].some((c) => c.kind === 'POSITION' || c.kind === 'ALERT' || c.kind === 'INDEX');
+    const ordered = [...keys].sort((a, b) => Number(backendKey(b)) - Number(backendKey(a)));
+    const refs = ordered.map((k) => {
       const [exchange, token] = k.split(':') as [string, string];
-      return { exchange, token };
+      return { exchange, token, backend: backendKey(k) };
     });
     try {
       for (let i = 0; i < refs.length && !stopping; i += 50) {
         const batch = refs.slice(i, i + 50);
-        const quotes = await provider.getQuotes(batch, 'FULL');
+        const quotes = await provider.getQuotes(batch, 'FULL', { priority: batch.some((r) => r.backend) ? Priority.HIGH : Priority.LOW });
         const t = new Date();
         for (const q of quotes) {
           store.apply(q, 'REST', t);
@@ -261,6 +338,30 @@ async function main() {
       lastPersist = Date.now();
     }
   });
+
+  if (pnl) {
+    let lastReload = Date.now();
+    let lastTouch = 0;
+    loop('pnl', 1_000, async () => {
+      const now = Date.now();
+      if (fillsDirty || now - lastReload >= cfg.PAPER_PNL_RELOAD_SECONDS * 1000) {
+        fillsDirty = false;
+        lastReload = now;
+        if (await pnl.reloadIfChanged()) {
+          manager.syncSource('positions', pnl.consumers());
+          demandDirty = true;
+        }
+      }
+      // Freshness changes with time (LIVE → STALE) even without ticks.
+      if (now - lastTouch >= 5_000) {
+        lastTouch = now;
+        pnl.touchAll();
+      }
+    });
+    loop('pnl-checkpoint', cfg.PAPER_PNL_SNAPSHOT_SECONDS * 1000, async () => {
+      await pnl.checkpoint();
+    });
+  }
 
   loop('alerts', 1_000, async () => {
     const r = await runAlertCycle(db, store, status(), alertState);
@@ -305,6 +406,12 @@ async function main() {
       instruments: instruments.size,
       demand: demand?.counts ?? null,
       universeActive: demand?.universeActive ?? false,
+      subscriptions: manager.status(),
+      /** Keys currently on the broker stream (≤ capacity) — lets the API label each price's live slot exactly. */
+      streamingKeys: demand ? [...demand.desired.keys()] : [],
+      rateLimits: { summary: rateLimits.summary(), lanes: rateLimits.snapshot(), websocket: wsPolicy ?? null, verifiedOn: rateLimits.policies.ANGEL_ONE.verifiedOn },
+      restUsage: provider.usage,
+      pnl: pnl?.status() ?? null,
       feeds: feedResults.map(({ key, source: s, ok, items, inserted, error, at }) => ({ key, source: s, ok, items, inserted, error, at })),
       universeRefresh: universeInfo,
       stats,
@@ -335,6 +442,7 @@ async function main() {
     await provider.stopStream().catch(() => undefined);
     await Promise.race([Promise.all(loops), sleep(10_000)]);
     await store.persist(db).catch(() => undefined);
+    if (leader && pnl) await pnl.checkpoint().catch(() => undefined);
     if (leader) await db.marketFeedStatus.updateMany({ where: { id: 1, workerId }, data: { state: 'STOPPED', message: 'Market-data worker stopped', heartbeatAt: new Date() } }).catch(() => undefined);
     await lockClient.end().catch(() => undefined);
     await disconnectPrisma();

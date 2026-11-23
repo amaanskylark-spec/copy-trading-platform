@@ -186,6 +186,20 @@ export function freshnessOf(
   return opts.delayed ? 'DELAYED' : 'LIVE';
 }
 
+/**
+ * Freshness / cache policies (single source of truth for worker, API and web).
+ *  marketOpen   a quote is LIVE while it keeps updating inside the window for its source; after that STALE
+ *  marketClosed the last stored value is CACHED (last session) — correct for valuation, never "live"
+ *  historical   candle cache TTLs (API, in memory)
+ *  metadata     instrument lists / search results (API, in memory) and the instrument-master refresh
+ */
+export const QUOTE_FRESHNESS_POLICY = {
+  marketOpen: { liveWindowMs: LIVE_WINDOW_MS },
+  marketClosed: { label: 'CACHED' as const },
+  historical: { intradayOpenTtlMs: 60_000, defaultTtlMs: 900_000 },
+  metadata: { instrumentListTtlMs: 60_000, searchTtlMs: 300_000, instrumentMasterRefreshHours: 12 },
+} as const;
+
 export interface DepthLevel {
   price: number;
   quantity: number;

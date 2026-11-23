@@ -21,7 +21,9 @@ import {
   type MarketQuote,
   type MarketStatus,
 } from '@ct/shared';
+import { sharedRateLimits } from '@ct/broker-adapter';
 import { HttpError } from '../../middleware/errors.js';
+import { QuoteCacheService } from './quote-cache.service.js';
 
 export interface MarketServiceOptions {
   /** Test seam: replaces the provider used for historical candles. */
@@ -31,17 +33,20 @@ export interface MarketServiceOptions {
 type Inst = Pick<MarketInstrument, 'exchange' | 'token' | 'symbol' | 'name' | 'kind' | 'sector' | 'indices' | 'isin' | 'tradingSymbol' | 'indexKey'>;
 
 export class MarketService {
-  private snapCache: { at: number; rows: Map<string, MarketDataSnapshot> } | null = null;
   private instCache: { at: number; rows: Inst[]; bySymbol: Map<string, Inst>; byKey: Map<string, Inst> } | null = null;
   private sourceCache: { at: number; value: MarketSource } | null = null;
   private candleCache = new Map<string, { at: number; ttl: number; candles: Candle[] }>();
   private provider: MarketDataProvider | null = null;
+  readonly quotes: QuoteCacheService;
 
   constructor(
     private readonly db: PrismaClient,
     private readonly ecfg: EngineConfig,
     private readonly opts: MarketServiceOptions = {},
-  ) {}
+  ) {
+    // Tests (no NOTIFY listener) reload every second, exactly like the previous 1 s snapshot cache.
+    this.quotes = new QuoteCacheService(db);
+  }
 
   status(now = new Date()): MarketStatus {
     return marketStatus(now, marketExtraHolidays(this.ecfg));
@@ -94,12 +99,9 @@ export class MarketService {
     return this.instCache;
   }
 
+  /** Latest quotes from the in-memory QuoteCacheService (DB snapshots + live NOTIFY ticks). */
   async snapshots(): Promise<Map<string, MarketDataSnapshot>> {
-    if (this.snapCache && Date.now() - this.snapCache.at < 1000) return this.snapCache.rows;
-    const rows = await this.db.marketDataSnapshot.findMany();
-    const m = new Map(rows.map((r) => [`${r.exchange}:${r.token}`, r]));
-    this.snapCache = { at: Date.now(), rows: m };
-    return m;
+    return this.quotes.all();
   }
 
   present(s: MarketDataSnapshot, inst: Inst | undefined, status: MarketStatus): MarketQuote {
@@ -182,7 +184,7 @@ export class MarketService {
     if (!src.session) return new UnconfiguredMarketProvider(src.reason ?? 'Market data not configured');
     if (!this.provider) {
       this.provider = new AngelMarketProvider(
-        { apiBase: this.ecfg.ANGEL_API_BASE, wsUrl: this.ecfg.ANGEL_MARKET_WS_URL, clientLocalIp: this.ecfg.ANGEL_CLIENT_LOCAL_IP, clientPublicIp: this.ecfg.ANGEL_CLIENT_PUBLIC_IP, macAddress: this.ecfg.ANGEL_MAC_ADDRESS, timeoutMs: this.ecfg.ANGEL_HTTP_TIMEOUT_MS },
+        { apiBase: this.ecfg.ANGEL_API_BASE, wsUrl: this.ecfg.ANGEL_MARKET_WS_URL, clientLocalIp: this.ecfg.ANGEL_CLIENT_LOCAL_IP, clientPublicIp: this.ecfg.ANGEL_CLIENT_PUBLIC_IP, macAddress: this.ecfg.ANGEL_MAC_ADDRESS, timeoutMs: this.ecfg.ANGEL_HTTP_TIMEOUT_MS, rateLimits: sharedRateLimits(this.ecfg.BROKER_RATE_LIMITS) },
         () => this.sourceCache?.value.session ?? null,
       );
     }

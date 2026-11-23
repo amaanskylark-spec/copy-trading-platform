@@ -6,12 +6,16 @@ import axios, { AxiosError, type AxiosInstance, type Method } from 'axios';
 import type { OrderStatus } from '@ct/shared';
 import { BrokerError } from './errors.js';
 import { KeyedRateLimiter } from './rate-limiter.js';
+import { Priority, type BrokerRateLimitManager } from './rate-limit-manager.js';
+import type { ProviderId } from './rate-limit-policies.js';
 
 export interface RestAdapterConfig {
   apiBase: string;
   timeoutMs: number;
   /** Local cap on order place/modify/cancel per API key. SEBI: >10/s needs exchange algo registration. */
   maxOrdersPerSecond: number;
+  /** Central per-process rate-limit manager (order budget lane per API key). */
+  rateLimits?: BrokerRateLimitManager;
 }
 
 export interface RawResponse {
@@ -87,6 +91,17 @@ export abstract class RestBrokerBase {
   }
 
   protected async throttle(key: string) {
+    const rl = this.rest.rateLimits;
+    if (rl) {
+      const provider = (this as unknown as { broker: ProviderId }).broker;
+      try {
+        // The permit is released immediately: the order lane is a pure rate budget (sliding windows).
+        (await rl.acquire(provider, 'orders', key, { priority: Priority.CRITICAL, maxWaitMs: 3000 })).done({ ok: true });
+      } catch (e) {
+        throw new BrokerError('RATE_LIMITED', `Local order-rate limiter: ${(e as Error).message}`, { retryAfterMs: 1000 });
+      }
+      return;
+    }
     const ok = await this.limiter.take(key, 3000);
     if (!ok) throw new BrokerError('RATE_LIMITED', 'Local order-rate limiter: budget exhausted', { retryAfterMs: 1000 });
   }

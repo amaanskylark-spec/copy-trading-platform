@@ -14,7 +14,10 @@ import { tradingDataRoutes } from './modules/orders/routes.js';
 import { riskRoutes } from './modules/risk/routes.js';
 import { auditRoutes } from './modules/audit/routes.js';
 import { dashboardRoutes, workerStatus } from './modules/dashboard/routes.js';
-import { MarketService } from './modules/market-data/service.js';
+import { marketRuntime } from './modules/market-data/runtime.js';
+import { MarketDataHealthService } from './modules/market-data/health.service.js';
+import { marketDataRoutes } from './modules/market-data/market-data.routes.js';
+import { paperPnlRoutes } from './modules/paper-pnl/routes.js';
 import { marketRoutes } from './modules/market-data/routes.js';
 import { watchlistRoutes } from './modules/market-data/watchlists.routes.js';
 import { marketAlertRoutes } from './modules/market-data/alerts.routes.js';
@@ -64,10 +67,14 @@ export function createApp(deps: ApiDeps) {
   authed.use(auditRoutes(deps));
   authed.use(dashboardRoutes(deps));
   // Market data (read-only, informational; independent of the copy-trading engine).
-  const market = new MarketService(deps.db, deps.ecfg, deps.market);
+  const rt = marketRuntime(deps);
+  const market = rt.svc;
+  authed.use(marketDataRoutes(deps, rt, new MarketDataHealthService(deps.db, rt, deps.ecfg.BROKER_RATE_LIMITS)));
   authed.use(marketRoutes(deps, market));
   authed.use(watchlistRoutes(deps, market));
   authed.use(marketAlertRoutes(deps, market));
+  // Paper P&L read models (valuation runs in the market-data worker).
+  authed.use(paperPnlRoutes(deps, rt.pnl));
   api.use(authed);
 
   app.use('/api/v1', api);

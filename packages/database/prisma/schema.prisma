@@ -243,6 +243,7 @@ model BrokerAccount {
   masterOrderUpdates MasterOrderUpdate[]
 
   marketDataConfigs MarketDataConfig[]
+  paperPnlSnapshots PaperPnlSnapshot[]
   @@unique([userId, broker, clientCode])
   @@index([userId, accountRole])
   @@map("broker_accounts")
@@ -769,6 +770,9 @@ model MarketInstrument {
   @@index([symbol])
   @@index([kind])
   @@index([indexKey])
+  /// Server-side instrument search: trigram indexes for partial symbol / company-name matching.
+  @@index([symbol(ops: raw("gin_trgm_ops"))], type: Gin, map: "market_instruments_symbol_trgm_idx")
+  @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "market_instruments_name_trgm_idx")
   @@map("market_instruments")
 }
 
@@ -955,4 +959,39 @@ model MarketFeedStatus {
   info            Json?
 
   @@map("market_feed_status")
+}
+
+/// Paper P&L checkpoints — ONE row per account per IST trading date, upserted by the market-data
+/// worker every PAPER_PNL_SNAPSHOT_SECONDS for accounts whose valuation changed (never per tick).
+/// Fills (orders) remain the source of truth; these rows only make history/range queries cheap
+/// and let the UI show the last valuation while the worker is offline.
+model PaperPnlSnapshot {
+  accountId     String    @map("account_id") @db.Uuid
+  /// YYYY-MM-DD (IST).
+  tradingDate   String    @map("trading_date") @db.VarChar(10)
+  userId        String    @map("user_id") @db.Uuid
+  /// Gross realized P&L attributed to closing fills on this date.
+  realizedPnl   Decimal   @default(0) @map("realized_pnl") @db.Decimal(18, 4)
+  /// Estimated charges on this date (PAPER_CHARGES_*).
+  charges       Decimal   @default(0) @db.Decimal(18, 4)
+  /// Mark-to-market of open positions at the last checkpoint of the day (null = never valued that day).
+  unrealizedPnl Decimal?  @map("unrealized_pnl") @db.Decimal(18, 4)
+  realizedTotal Decimal   @default(0) @map("realized_total") @db.Decimal(18, 4)
+  openPositions Int       @default(0) @map("open_positions")
+  staleQuotes   Int       @default(0) @map("stale_quotes")
+  unpriced      Int       @default(0)
+  /// LIVE | CLOSE | STALE | PARTIAL | FLAT
+  status        String    @default("FLAT")
+  /// Open-position valuations at the checkpoint (PositionValuationDto[]); only on the current day's row.
+  positions     Json?
+  quoteAsOf     DateTime? @map("quote_as_of")
+  computedAt    DateTime  @map("computed_at")
+  seq           BigInt    @default(0)
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  account BrokerAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@id([accountId, tradingDate])
+  @@index([userId, tradingDate])
+  @@map("paper_pnl_snapshots")
 }

@@ -109,7 +109,8 @@ All variables are listed with comments in [`.env.example`](.env.example). For pr
 | `MAX_COPY_DELAY_SECONDS` | `60` | A copy that could not be placed within this many seconds of the master order is blocked as `STALE`, never placed late. |
 | `UNKNOWN_RECONCILE_GRACE_SECONDS`, `MAX_TASK_ATTEMPTS` | `60`, `3` | Control how UNKNOWN orders are reconciled. |
 | `ANGEL_CLIENT_PUBLIC_IP` | — | Your **registered static IP**. Angel One requires one for API orders since 1 April 2026. |
-| `ANGEL_MAX_ORDERS_PER_SECOND` | `8` | Token bucket per API key, below Angel's limit of about 9 per second. |
+| `ANGEL_MAX_ORDERS_PER_SECOND` | `8` | Extra cap on Angel order placement, below the documented limit of 9 per second. It can only tighten the `BrokerRateLimitManager` policy. |
+| `BROKER_RATE_LIMITS` | official docs | Optional JSON overrides of per-provider, per-endpoint limits. Defaults and sources are in [`docs/MARKET_DATA_PNL_RATE_LIMITS.md`](docs/MARKET_DATA_PNL_RATE_LIMITS.md#rate-limits). |
 | `PUBLIC_BASE_URL` | derived from request | Public origin, e.g. `https://copy.example.com`. Browser-login redirect URLs for Zerodha/Upstox/Fyers are `<PUBLIC_BASE_URL>/api/v1/broker-auth/callback/<broker>`. |
 | `BROKER_MAX_ORDERS_PER_SECOND` | `8` | Token bucket per API key for Zerodha, Upstox, Fyers and Dhan. |
 | `BROKER_MASTER_POLL_MS` | `3000` | Order-book polling interval for non-Angel masters. |
@@ -118,13 +119,14 @@ All variables are listed with comments in [`.env.example`](.env.example). For pr
 | `WEB_DIST_DIR` | unset | Development only: the API also serves the built SPA on its own port (see Local setup). |
 | `FRAME_ANCESTORS` | unset (same-origin only) | Development only: origins allowed to show the app in a frame (CSP `frame-ancestors`). Never set it in production. |
 | `MARKET_DATA_ENABLED` / `MARKET_NEWS_ENABLED` | `true` / `true` | Market-data worker and RSS collection. All `MARKET_*` tunables are listed in `.env.example`. |
+| `PAPER_PNL_ENABLED` | `true` | Server-side real-time paper P&L in the market worker. Related settings: `PAPER_PNL_*` and `PAPER_CHARGES_*`. |
 
 The frontend bundle contains no secrets. The browser only talks to `/api` and `/socket.io` on its own origin.
 
 ## Tests
 
 ```bash
-pnpm db:migrate:test && pnpm test        # 79 tests in 8 files
+pnpm db:migrate:test && pnpm test        # 222 tests in 18 files
 ```
 
 Everything runs against the PAPER simulator or a mock SmartAPI server. **No test places a live order**: `tests/setup-env.ts` forces the test database and `LIVE_TRADING_ALLOWED=false`. The 20 required scenarios from spec §13 each map to a named test; see the [test matrix](docs/IMPLEMENTATION_PLAN.md#test-matrix-spec-13).
@@ -139,6 +141,12 @@ Everything runs against the PAPER simulator or a mock SmartAPI server. **No test
 | `tests/integration/web-static.test.ts` | Optional same-origin SPA hosting, frame-embedding and CSP headers |
 | `tests/failure-recovery` | Unknown order status, worker crash and restart, database outage, expired leases, concurrent workers |
 | `tests/e2e/paper-flow.test.ts` | Starts the real worker **process** and copies with no browser connected; graceful SIGTERM |
+| `tests/unit/market-data.test.ts`, `tests/integration/market-api.test.ts` | Market pages, indicators, alerts (no duplicates), demand, isolation from copy trading |
+| `tests/unit/rate-limit-manager.test.ts` | Documented limits, separate order budget, priorities, bounded queues, 429/Retry-After, safe-only retries, circuit breaker |
+| `tests/unit/paper-pnl.test.ts`, `tests/unit/subscription-manager.test.ts` | P&L math (long/short, partial fills, reversals, multipliers, charges, decimals, overlapping groups); ref-counted subscriptions, grace release, priority cap |
+| `tests/unit/live-store.test.ts` | Browser coordination: visible-only quotes, quote cache reuse, abort, no duplicate subscribe, reconnect, stale on disconnect, paging |
+| `tests/integration/realtime-pnl.test.ts` | Tick → P&L → NOTIFY → checkpoint → `/paper/pnl/*`; restart recovery; authorization; metadata/search/quote endpoints |
+| `tests/perf/api-usage.test.ts` | Measured request counts for a 2,500-row Stocks session (writes `docs/measurements/api-usage.json`) |
 
 Additional checks against running servers (demo seed required):
 
@@ -190,17 +198,27 @@ Market pages: **Market Overview, Indices, Stocks, Top Gainers & Losers, Market H
 - **Cached** — the market is closed; the values are the last ones received.
 The market calendar is the bundled NSE 2026 holiday list (`MARKET_EXTRA_HOLIDAYS` adds more).
 
-**Architecture.**
+**Architecture.** Full design, limits table and process ownership: [`docs/MARKET_DATA_PNL_RATE_LIMITS.md`](docs/MARKET_DATA_PNL_RATE_LIMITS.md).
 ```
-Angel SmartAPI ──WS 2.0 / REST──▶ market-worker ──▶ market_data_snapshots (1 row per instrument)
-                                     │  ├─ market alerts (evaluated server-side; browser can be closed)
-                                     │  └─ RSS → market_news (headlines only, 7-day retention)
-                                     └─ NOTIFY ct_market ──▶ API (Socket.IO) ──▶ only the sockets that subscribed
+Angel SmartAPI ──WS 2.0 / REST (BrokerRateLimitManager)──▶ market-worker  ← single connection owner
+   MarketDataSubscriptionManager (ref-counted, grace release, priority cap) · QuoteStore (memory)
+   ├─ PaperPnLService: quote → open paper positions → account → group → NOTIFY ct_pnl
+   ├─ market alerts (server-side; browser can be closed) · RSS headlines
+   ├─ market_data_snapshots / paper_pnl_snapshots (periodic checkpoints, never per tick)
+   └─ NOTIFY ct_market ──▶ API: QuoteCacheService + Socket.IO rooms market:NSE:SYM, pnl:user|account|group:ID
+API ── market_subscriptions rows + NOTIFY ct_market_demand ──▶ market-worker   (no shared memory)
 ```
-- The market worker is a **separate process** from the copy worker, with its own advisory lock and heartbeat. Stopping it never affects copy trading, and it never pauses LIVE configurations.
-- **Subscription demand.** It streams tracked indices always, instruments with enabled market alerts always, and instruments on screen while a page is open (`market_subscriptions`, 2-minute TTL per socket). The index-constituent universe streams only while a Movers/Heatmap/Sectors/Stocks view is open. The SmartAPI cap of 1000 tokens per session is respected in that priority order.
-- Rate limits: quotes ≈ 1 request/s with 50 tokens each; historical ≤ 3 requests/s. On a disconnect it reconnects with backoff and falls back to REST polling (`POLLING` / `DEGRADED` states are shown in the UI).
+- The market worker is a **separate process** from the copy worker, with its own advisory lock and heartbeat. Stopping it never affects copy trading, and it never pauses LIVE configurations. It is the **only** process that connects to the broker's market feed.
+- **One subscription registry.** Every consumer — rows on screen, a stock's detail page, watchlists, index cards, active alerts, open paper positions — registers with the worker's `MarketDataSubscriptionManager`. One broker subscription serves all consumers of an instrument. When the last consumer leaves it is released after `MARKET_UNSUBSCRIBE_GRACE_SECONDS`. Instruments needed by an open position or an active alert are never dropped. Over the provider cap (Angel: 1000 per session), lower-priority instruments are *deferred* and shown as "live data unavailable", never as live.
+- **Visible-only Stocks page.** The list is virtualized and loads instrument metadata page by page (`/market/instruments`). Quotes are fetched and streamed only for the rows actually on screen (`/market/quotes`, ≤ 100 keys). Rows that scroll away keep their cached price and stop streaming after a short grace period. Search is server-side (pg_trgm), debounced, and aborts obsolete requests. Measured on a 2,500-row session, the browser asked for 64 quotes in total and the broker set went from ~525 to 36 instruments; see `docs/measurements/api-usage.json`.
+- **Broker rate limits.** All broker REST calls go through `BrokerRateLimitManager`, using the officially documented per-endpoint limits (Angel: orders ≤ 9/s, quote 10/s, candles 2/s and 40/min, …), configurable via `BROKER_RATE_LIMITS`. Orders have their own budget, so market data can never consume it. Unknown order outcomes are never retried.
 - Storage: one latest-value row per instrument (no tick history), headlines for 7 days, watchlists and alerts. Candles are not persisted.
+
+**Real-time paper P&L.** Paper positions are marked to market on the server, from **fills** (filled quantity × average fill price, not requested quantity), with decimal arithmetic:
+- Long: (LTP − avg) × qty. Short: (avg − LTP) × qty. Total = realized + unrealized.
+- Handles partial fills, reversals, multipliers and optional estimated charges.
+
+Valuation runs in the market worker whether or not a browser is open. The Dashboard's **Paper P&L** panel filters by all accounts, one account or one group, and by Today / 7 days / 30 days / custom dates. Changing a filter only re-reads `/paper/pnl/*`; it never subscribes to market data. An account in several groups is counted once in every total. Live-broker P&L is never mixed in. If a quote stops updating, the last valuation is shown and marked **Stale**. If the worker is down, the panel says so and shows the last checkpoint.
 
 **Market alerts.** The supported alert types are:
 - price above / below;
@@ -217,6 +235,8 @@ Each alert fires **at most once per trading session per arming**, enforced by a 
 - `/market/gainers`, `/market/losers`, `/market/most-active`, `/market/heatmap`, `/market/sectors`, `/market/news`, `/market/status`, `/market/settings`
 - `/watchlists[/:id[/stocks[/:stockId]]]`
 - `/market-alerts[/:id]`, `/market-alerts/history`
+- `/market/instruments`, `/market/instruments/search`, `/market/quotes?keys=…`, `/market/subscription-status`, `/market/health`
+- `/paper/pnl/summary|accounts|groups|history` (`scope=all|account|group`, `accountId`, `groupId`, `range=today|7d|30d|custom`, `from`, `to`), `/paper/pnl/accounts/:id/positions`
 
 ## Deployment (VPS)
 

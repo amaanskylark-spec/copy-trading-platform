@@ -6,176 +6,110 @@
  * the union is sent to the server, which streams only those (plus what alerts need).
  * Nothing here can place orders.
  */
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { pctChange, type CompactTick, type MarketFeedInfo, type MarketQuote, type MarketStatus } from '@ct/shared';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import type { CompactTick, MarketFeedInfo, MarketQuote, MarketStatus } from '@ct/shared';
 import { useRealtime } from './realtime';
+import { api } from './api';
+import { LiveStore, mergeTick, type QuoteItem, type Tick } from './live-store';
 
-export type { MarketQuote, MarketStatus, MarketFeedInfo };
+export type { MarketQuote, MarketStatus, MarketFeedInfo, QuoteItem };
+export { mergeTick };
 
 export interface MarketMeta {
   market: MarketStatus;
   feed: MarketFeedInfo;
 }
 
-interface Tick {
-  ltp: number;
-  open: number | null;
-  high: number | null;
-  low: number | null;
-  prevClose: number | null;
-  volume: number | null;
-  vwap: number | null;
-  receivedAt: number;
-  source: 'STREAM' | 'REST';
-  totalBuyQty: number | null;
-  totalSellQty: number | null;
-}
-
-type Sub = { keys: string[]; snap: string[]; universe: boolean };
-
-class LiveStore {
-  ticks = new Map<string, Tick>();
-  private listeners = new Set<(keys: Set<string>) => void>();
-  private subs = new Map<number, Sub>();
-  private seq = 0;
-  private timer: ReturnType<typeof setTimeout> | null = null;
-  private send: ((s: Sub) => void) | null = null;
-
-  setSender(fn: ((s: Sub) => void) | null) {
-    this.send = fn;
-    this.flush();
-  }
-
-  ingest(ticks: CompactTick[]) {
-    const changed = new Set<string>();
-    for (const t of ticks) {
-      const key = `${t[0]}:${t[1]}`;
-      this.ticks.set(key, { ltp: t[2], open: t[3], high: t[4], low: t[5], prevClose: t[6], volume: t[7], vwap: t[8], receivedAt: t[9], source: t[10] === 'S' ? 'STREAM' : 'REST', totalBuyQty: t[11], totalSellQty: t[12] });
-      changed.add(key);
-    }
-    for (const l of this.listeners) l(changed);
-  }
-
-  listen(fn: (keys: Set<string>) => void) {
-    this.listeners.add(fn);
-    return () => void this.listeners.delete(fn);
-  }
-
-  register(s: Sub): () => void {
-    const id = ++this.seq;
-    this.subs.set(id, s);
-    this.schedule();
-    return () => {
-      this.subs.delete(id);
-      this.schedule();
-    };
-  }
-
-  private schedule() {
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.flush(), 250);
-  }
-
-  flush() {
-    if (!this.send) return;
-    const keys = new Set<string>();
-    const snap = new Set<string>();
-    let universe = false;
-    for (const s of this.subs.values()) {
-      s.keys.forEach((k) => keys.add(k));
-      s.snap.forEach((k) => snap.add(k));
-      universe ||= s.universe;
-    }
-    this.send({ keys: [...keys].slice(0, 400), snap: [...snap].slice(0, 5), universe });
-  }
-}
-
-const store = new LiveStore();
-const Ctx = createContext(store);
+/** The tab's single market-data coordinator (one socket, one declared set, one quote cache). */
+export const liveStore = new LiveStore({
+  fetchQuotes: (keys, signal) => api.get<QuoteItem[]>('/market/quotes', { keys: keys.join(',') }, { signal }),
+});
+if (typeof window !== 'undefined') (window as unknown as { __marketStats?: unknown }).__marketStats = liveStore.stats;
+const Ctx = createContext(liveStore);
 
 export function MarketLiveProvider({ children }: { children: ReactNode }) {
   const { socket, connected } = useRealtime();
   useEffect(() => {
     if (!socket) return;
-    const onQuotes = (t: CompactTick[]) => store.ingest(t);
+    const onQuotes = (m: { e: number; s: number; t: CompactTick[] } | CompactTick[]) => liveStore.ingestBatch(m);
     socket.on('market:quotes', onQuotes);
     return () => {
       socket.off('market:quotes', onQuotes);
     };
   }, [socket]);
   useEffect(() => {
-    store.setSender(socket && connected ? (s) => socket.emit('market:subscribe', s) : null);
+    liveStore.setSender(socket && connected ? (s) => socket.emit('market:subscribe', s) : null);
   }, [socket, connected]);
-  return <Ctx.Provider value={store}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={liveStore}>{children}</Ctx.Provider>;
 }
 
 export const qkey = (q: { exchange: string; token: string }) => `${q.exchange}:${q.token}`;
 
 /** Declare instruments this component displays (server streams only what is declared). */
-export function useMarketSubscription(keys: string[], opts: { snap?: string[]; universe?: boolean } = {}) {
+export function useMarketSubscription(keys: string[], opts: { snap?: string[]; universe?: boolean; quotes?: boolean; graceMs?: number } = {}) {
   const s = useContext(Ctx);
-  const sig = keys.join(',') + '|' + (opts.snap ?? []).join(',') + '|' + (opts.universe ? 1 : 0);
-  useEffect(() => s.register({ keys, snap: opts.snap ?? [], universe: !!opts.universe }), [sig]); // eslint-disable-line react-hooks/exhaustive-deps
+  const sig = keys.join(',') + '|' + (opts.snap ?? []).join(',') + '|' + (opts.universe ? 1 : 0) + (opts.quotes ? 'q' : '');
+  useEffect(() => s.register({ keys, snap: opts.snap ?? [], universe: !!opts.universe }, { quotes: opts.quotes, graceMs: opts.graceMs }), [sig]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
-/** Merge a live tick onto a REST snapshot. Derived fields are recomputed; nothing is invented. */
-export function mergeTick(q: MarketQuote, t: Tick | undefined, status?: MarketStatus): MarketQuote {
-  if (!t || t.receivedAt <= Date.parse(q.receivedAt)) return q;
-  const prevClose = t.prevClose ?? q.prevClose;
-  const volume = t.volume ?? q.volume;
-  const vwap = t.vwap ?? q.vwap;
-  return {
-    ...q,
-    ltp: t.ltp,
-    open: t.open ?? q.open,
-    high: t.high ?? q.high,
-    low: t.low ?? q.low,
-    prevClose,
-    volume,
-    vwap,
-    totalBuyQty: t.totalBuyQty ?? q.totalBuyQty,
-    totalSellQty: t.totalSellQty ?? q.totalSellQty,
-    change: prevClose != null ? t.ltp - prevClose : null,
-    changePct: pctChange(t.ltp, prevClose),
-    tradedValue: vwap != null && volume != null ? vwap * volume : q.tradedValue,
-    receivedAt: new Date(t.receivedAt).toISOString(),
-    source: t.source,
-    freshness: status && !status.isOpen ? 'CACHED' : 'LIVE',
-  };
+/** Per-instrument subscription to the shared store: only this component re-renders when `key` changes. */
+export function useQuote(key: string | null): MarketQuote | null {
+  const s = useContext(Ctx);
+  useSyncExternalStore(
+    (fn) => (key ? s.subscribeKey(key, fn) : () => undefined),
+    () => (key ? s.version(key) : 0),
+  );
+  return key ? s.quote(key) : null;
 }
 
-/** Re-render (throttled) when any of `keys` ticks; returns a getter for merged quotes. */
+/** Socket connection state as seen by the market store (disconnected ⇒ live prices shown as stale). */
+export function useMarketConnected() {
+  const s = useContext(Ctx);
+  return useSyncExternalStore(
+    (fn) => s.onConnection(fn),
+    () => s.connected,
+  );
+}
+
+/** Re-render (throttled) when any of `keys` ticks; returns a getter for raw ticks. */
 export function useLiveTicks(keys: string[], throttleMs = 400) {
   const s = useContext(Ctx);
   const [, setN] = useState(0);
   const keySet = useMemo(() => new Set(keys), [keys.join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
   const pending = useRef(false);
-  useEffect(
-    () =>
-      s.listen((changed) => {
-        let hit = false;
-        for (const k of changed) if (keySet.has(k)) {
-          hit = true;
-          break;
-        }
-        if (!hit || pending.current) return;
-        pending.current = true;
-        setTimeout(() => {
-          pending.current = false;
-          setN((n) => n + 1);
-        }, throttleMs);
-      }),
-    [s, keySet, throttleMs],
-  );
-  return (key: string) => s.ticks.get(key);
+  useEffect(() => {
+    const kick = () => {
+      if (pending.current) return;
+      pending.current = true;
+      setTimeout(() => {
+        pending.current = false;
+        setN((n) => n + 1);
+      }, throttleMs);
+    };
+    const offA = s.listen((changed) => {
+      for (const k of changed) if (keySet.has(k) && s.ticks.has(k)) return kick();
+    });
+    const offB = s.onConnection(kick);
+    return () => {
+      offA();
+      offB();
+    };
+  }, [s, keySet, throttleMs]);
+  return (key: string): Tick | undefined => s.ticks.get(key);
 }
 
 /** Subscribe + merge: pass REST quotes, get live quotes back. */
 export function useLiveQuotes<T extends MarketQuote | null | undefined>(quotes: T[], status?: MarketStatus, opts: { snap?: string[]; universe?: boolean } = {}): T[] {
+  const s = useContext(Ctx);
   const keys = quotes.filter((q): q is NonNullable<T> => !!q).map((q) => qkey(q as MarketQuote));
   useMarketSubscription(keys, opts);
   const tick = useLiveTicks(keys);
-  return quotes.map((q) => (q ? (mergeTick(q as MarketQuote, tick(qkey(q as MarketQuote)), status) as T) : q));
+  const connected = s.connected;
+  return quotes.map((q) => {
+    if (!q) return q;
+    const m = mergeTick(q as MarketQuote, tick(qkey(q as MarketQuote)), status);
+    return (!connected && m.freshness === 'LIVE' && status?.isOpen ? { ...m, freshness: 'STALE' } : m) as T;
+  });
 }
 
 /** Clock that re-renders every `ms` (for "x s ago" + stale detection). */
@@ -189,8 +123,9 @@ export function useNow(ms = 5000) {
 }
 
 /** Client-side staleness: a LIVE quote that stopped updating during market hours becomes STALE. */
-export function effectiveFreshness(q: MarketQuote, status: MarketStatus | undefined, now: number): MarketQuote['freshness'] {
+export function effectiveFreshness(q: MarketQuote, status: MarketStatus | undefined, now: number, connected = true): MarketQuote['freshness'] {
   if (!status?.isOpen) return q.freshness === 'LIVE' ? 'CACHED' : q.freshness;
+  if (!connected && q.freshness === 'LIVE') return 'STALE'; // no live connection ⇒ never claim live
   if (q.freshness === 'LIVE' && now - Date.parse(q.receivedAt) > (q.source === 'STREAM' ? 30_000 : 120_000)) return 'STALE';
   return q.freshness;
 }

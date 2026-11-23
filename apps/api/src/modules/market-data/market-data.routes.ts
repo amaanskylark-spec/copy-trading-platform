@@ -74,7 +74,9 @@ export function marketDataRoutes(_deps: ApiDeps, rt: MarketRuntime, health: Mark
       const status = svc.status();
       const [snaps, inst, worker] = await Promise.all([svc.quotes.getMany(keys), svc.instruments(), health.workerInfo()]);
       const info = worker.info as { streamingKeys?: string[]; subscriptions?: { deferredKeys?: string[] } };
-      const streaming = new Set(worker.alive ? (info.streamingKeys ?? []) : []);
+      // A slot only counts as live when the worker is up AND its feed is actually delivering (stream or REST poll).
+      const feeding = worker.alive && ['STREAMING', 'POLLING'].includes(worker.row?.state ?? '');
+      const streaming = new Set(feeding ? (info.streamingKeys ?? []) : []);
       const deferred = new Set(worker.alive ? (info.subscriptions?.deferredKeys ?? []) : []);
       const data: QuoteItemDto[] = keys.map((k) => {
         const s = snaps.get(k);

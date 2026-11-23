@@ -16,11 +16,13 @@ const DASH_INDICES = ['NIFTY50', 'SENSEX', 'BANKNIFTY'];
  * affect the copy-trading widgets around it.
  */
 export function DashboardMarket() {
-  const idx = useResource(() => api.list<IndexItem>('/market/indices', { scope: 'overview' }) as unknown as Promise<{ data: IndexItem[]; meta: MarketMeta }>, [], { intervalMs: 30_000 });
+  // Index cards: one REST snapshot (refetched on socket reconnect) + live ticks from the shared
+  // subscription the market worker always holds for them (system:index-cards). No per-card polling.
+  const idx = useResource(() => api.list<IndexItem>('/market/indices', { scope: 'overview' }) as unknown as Promise<{ data: IndexItem[]; meta: MarketMeta }>, [], { topics: ['resync'] });
   const nifty = useResource(() => api.get<{ breadth: Breadth }>('/market/indices/NIFTY50'), [], { intervalMs: 60_000 });
   const wl = useResource(() => api.get<WatchlistDto[]>('/watchlists'), [], { intervalMs: 60_000 });
-  const gainers = useResource(() => api.get<MarketQuote[]>('/market/gainers', { index: 'NIFTY50', limit: 4 }), [], { intervalMs: 30_000 });
-  const losers = useResource(() => api.get<MarketQuote[]>('/market/losers', { index: 'NIFTY50', limit: 4 }), [], { intervalMs: 30_000 });
+  const gainers = useResource(() => api.get<MarketQuote[]>('/market/gainers', { index: 'NIFTY50', limit: 4 }), [], { intervalMs: 60_000 });
+  const losers = useResource(() => api.get<MarketQuote[]>('/market/losers', { index: 'NIFTY50', limit: 4 }), [], { intervalMs: 60_000 });
   const hist = useResource(() => api.get<Array<{ id: string; message: string; triggeredAt: string; readAt: string | null }>>('/market-alerts/history', { pageSize: 4 }), [], { topics: ['market.alert'] });
 
   const meta = idx.data?.meta;

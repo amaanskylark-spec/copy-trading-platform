@@ -19,6 +19,7 @@ import { AlertsPage } from './pages/Alerts';
 import { SimulatorPage } from './pages/Simulator';
 import { SettingsPage } from './pages/Settings';
 import { MarketLiveProvider } from './lib/market';
+import { PnlLiveBridge } from './components/pnl/PaperPnlPanel';
 import { MarketOverviewPage } from './pages/market/MarketOverview';
 import { IndexDetailPage, IndicesPage } from './pages/market/Indices';
 import { StocksPage } from './pages/market/Stocks';
@@ -37,6 +38,7 @@ function Root() {
   return (
     <RealtimeProvider enabled={!!user}>
       <MarketLiveProvider>
+        <PnlLiveBridge />
       <Routes>
         <Route element={<Layout />}>
           <Route index element={<DashboardPage />} />

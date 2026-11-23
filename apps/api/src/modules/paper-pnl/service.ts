@@ -44,6 +44,8 @@ interface AccountCalc {
   groupIds: string[];
   realized: Dec;
   charges: Dec;
+  realizedToday: Dec;
+  chargesToday: Dec;
   unrealized: Dec;
   openPositions: number;
   stale: number;
@@ -109,6 +111,8 @@ export class PaperPnlQueryService {
       const lt = live?.accounts.get(a.id);
       let realized = new D(0);
       let charges = new D(0);
+      let realizedToday = new D(0);
+      let chargesToday = new D(0);
       let hasData = false;
       for (const r of rows) {
         if (r.accountId !== a.id) continue;
@@ -116,12 +120,18 @@ export class PaperPnlQueryService {
         if (lt && r.tradingDate === today) continue; // live figures replace today's checkpoint
         realized = realized.plus(r.realizedPnl);
         charges = charges.plus(r.charges);
+        if (r.tradingDate === today) {
+          realizedToday = realizedToday.plus(r.realizedPnl);
+          chargesToday = chargesToday.plus(r.charges);
+        }
       }
       const snap = latestBy.get(a.id);
       const liveNewer = !!lt && (!snap || live!.at >= snap.computedAt.getTime());
       if (lt && todayInRange) {
         realized = realized.plus(lt[1]);
         charges = charges.plus(lt[3]);
+        realizedToday = new D(lt[1]);
+        chargesToday = new D(lt[3]);
       }
       if (lt || snap) hasData = true;
       return {
@@ -131,6 +141,8 @@ export class PaperPnlQueryService {
         groupIds: a.memberships.map((m) => m.groupId),
         realized,
         charges,
+        realizedToday,
+        chargesToday,
         unrealized: liveNewer ? new D(lt![2]) : new D(snap?.unrealizedPnl ?? 0),
         openPositions: liveNewer ? lt![4] : (snap?.openPositions ?? 0),
         stale: liveNewer ? lt![5] : (snap?.staleQuotes ?? 0),
@@ -143,11 +155,13 @@ export class PaperPnlQueryService {
     });
   }
 
-  private totals(list: AccountCalc[]): PnlTotalsDto {
+  private totals(list: AccountCalc[]): PnlTotalsDto & { realizedToday: string; chargesToday: string } {
     const seen = new Set<string>();
     let realized = new D(0);
     let charges = new D(0);
     let unrealized = new D(0);
+    let rToday = new D(0);
+    let cToday = new D(0);
     let open = 0;
     let quoteAsOf: Date | null = null;
     let computedAt: Date | null = null;
@@ -158,6 +172,8 @@ export class PaperPnlQueryService {
       realized = realized.plus(a.realized);
       charges = charges.plus(a.charges);
       unrealized = unrealized.plus(a.unrealized);
+      rToday = rToday.plus(a.realizedToday);
+      cToday = cToday.plus(a.chargesToday);
       open += a.openPositions;
       st.push(a.status);
       if (a.quoteAsOf && (!quoteAsOf || a.quoteAsOf < quoteAsOf)) quoteAsOf = a.quoteAsOf;
@@ -173,6 +189,8 @@ export class PaperPnlQueryService {
       status: combineStatus(st),
       quoteAsOf: quoteAsOf?.toISOString() ?? null,
       computedAt: computedAt?.toISOString() ?? null,
+      realizedToday: rToday.toFixed(2),
+      chargesToday: cToday.toFixed(2),
     };
   }
 
@@ -192,6 +210,8 @@ export class PaperPnlQueryService {
       quoteAsOf: a.quoteAsOf?.toISOString() ?? null,
       computedAt: a.computedAt?.toISOString() ?? null,
       groupIds: a.groupIds,
+      realizedToday: a.realizedToday.toFixed(2),
+      chargesToday: a.chargesToday.toFixed(2),
     };
   }
 
@@ -206,9 +226,9 @@ export class PaperPnlQueryService {
     if (engine.offline) notes.push('The valuation engine (market-data worker) is offline — showing the last saved valuation.');
     return {
       mode: 'PAPER',
-      range: { key: q.range, from, to },
+      range: { key: q.range, from, to, todayIncluded: from <= istParts(new Date()).date && istParts(new Date()).date <= to },
       scope: { kind: q.scope, id: q.scope === 'account' ? (q.accountId ?? null) : q.scope === 'group' ? (q.groupId ?? null) : null },
-      totals: this.totals(calc),
+      totals: (({ realizedToday: _r, chargesToday: _c, ...t }) => t)(this.totals(calc)),
       engineOffline: engine.offline,
       engineHeartbeatAt: engine.heartbeatAt?.toISOString() ?? null,
       notes,
@@ -236,7 +256,7 @@ export class PaperPnlQueryService {
     return groups.map((g) => {
       const members = [...new Set(g.members.map((m) => m.childAccountId))].map((id) => by.get(id)).filter((a): a is AccountCalc => !!a);
       const t = this.totals(members);
-      return { groupId: g.id, name: g.name, memberCount: members.length, realized: t.realized, charges: t.charges, unrealized: t.unrealized, net: t.net, openPositions: t.openPositions, status: t.status };
+      return { groupId: g.id, name: g.name, memberCount: members.length, realized: t.realized, charges: t.charges, unrealized: t.unrealized, net: t.net, openPositions: t.openPositions, status: t.status, realizedToday: t.realizedToday, chargesToday: t.chargesToday };
     });
   }
 

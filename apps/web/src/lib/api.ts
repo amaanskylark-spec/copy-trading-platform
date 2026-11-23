@@ -65,6 +65,9 @@ export interface ApiErrorBody {
   error: { code: string; message: string; details?: unknown };
 }
 
+/** True for requests cancelled through an AbortController (obsolete page/search/quote requests). */
+export const isAbort = (e: unknown) => (e as { code?: string; name?: string })?.code === 'ERR_CANCELED' || (e as { name?: string })?.name === 'CanceledError' || (e as { name?: string })?.name === 'AbortError' || (e as { code?: string })?.code === 'CANCELED';
+
 export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string, public details?: unknown) {
     super(message);
@@ -73,6 +76,7 @@ export class ApiError extends Error {
 
 export function toApiError(e: unknown): ApiError {
   const ax = e as AxiosError<ApiErrorBody>;
+  if (ax?.code === 'ERR_CANCELED') return new ApiError(0, 'CANCELED', 'Request cancelled');
   if (ax?.isAxiosError) {
     const body = ax.response?.data;
     if (body?.error) return new ApiError(ax.response!.status, body.error.code, body.error.message, body.error.details);
@@ -84,16 +88,16 @@ export function toApiError(e: unknown): ApiError {
 
 /** Small typed helpers that unwrap `{ data }`. */
 export const api = {
-  async get<T>(url: string, params?: Record<string, unknown>): Promise<T> {
+  async get<T>(url: string, params?: Record<string, unknown>, opts?: { signal?: AbortSignal }): Promise<T> {
     try {
-      return (await http.get(url, { params })).data.data as T;
+      return (await http.get(url, { params, signal: opts?.signal })).data.data as T;
     } catch (e) {
       throw toApiError(e);
     }
   },
-  async list<T>(url: string, params?: Record<string, unknown>): Promise<{ data: T[]; meta?: { page: number; pageSize: number; total: number } }> {
+  async list<T>(url: string, params?: Record<string, unknown>, opts?: { signal?: AbortSignal }): Promise<{ data: T[]; meta?: { page: number; pageSize: number; total: number } }> {
     try {
-      return (await http.get(url, { params })).data;
+      return (await http.get(url, { params, signal: opts?.signal })).data;
     } catch (e) {
       throw toApiError(e);
     }

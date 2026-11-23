@@ -1,0 +1,24 @@
+{
+  "generatedBy": "tests/perf/api-usage.test.ts",
+  "newVisibleOnly": {
+    "rows": 2500,
+    "metadataPageRequests": 27,
+    "quoteHttpRequests": 4,
+    "quoteKeysRequested": 64,
+    "maxInstrumentsDeclaredToServer": 64,
+    "subscribeMessages": 5,
+    "quoteCacheHits": 16,
+    "aborted": 0
+  },
+  "broker": {
+    "brokerSubscriptions": {
+      "new": 36,
+      "old": 525
+    },
+    "restQuoteCallsPerPollCycle": {
+      "new": 1,
+      "old": 11
+    },
+    "sharedInstruments": 2
+  }
+}

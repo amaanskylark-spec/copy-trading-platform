@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import type { MarketFeedInfo, MarketQuote, MarketStatus } from '@ct/shared';
 import { api } from '../../lib/api';
 import { useDebounced } from '../../lib/hooks';
-import { effectiveFreshness, useNow } from '../../lib/market';
+import { effectiveFreshness, useMarketConnected, useNow } from '../../lib/market';
 import { fmtAgo, fmtDateTime, fmtPct, fmtSigned, fmtTime } from '../../lib/format';
 import { Badge, Callout, cx, Dot, Input } from '../ui';
 
@@ -30,9 +30,10 @@ const FRESH: Record<MarketQuote['freshness'], { tone: 'green' | 'amber' | 'slate
 /** Freshness badge with timestamp — shown on every market panel. */
 export function Freshness({ quote, status, compact }: { quote: MarketQuote | null | undefined; status?: MarketStatus; compact?: boolean }) {
   const now = useNow(5000);
+  const connected = useMarketConnected();
   if (!quote) return <Badge tone="slate" title="No data has been received for this instrument yet">No data</Badge>;
-  const f = effectiveFreshness(quote, status, now);
-  const m = FRESH[f];
+  const f = effectiveFreshness(quote, status, now, connected);
+  const m = !connected && f === 'STALE' && status?.isOpen ? { ...FRESH.STALE, help: 'Live connection lost — showing the last received value' } : FRESH[f];
   const src = quote.source === 'STREAM' ? 'stream' : 'REST';
   const title = `${m.help}. Received ${fmtDateTime(quote.receivedAt)} IST via SmartAPI ${src}${quote.exchangeTime ? `; exchange time ${fmtDateTime(quote.exchangeTime)}` : ''}.`;
   return (
@@ -154,17 +155,19 @@ export function SymbolSearch({ onPick, placeholder = 'Search stocks or indices�
   const [open, setOpen] = useState(false);
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [active, setActive] = useState(0);
-  const dq = useDebounced(q, 180);
+  const dq = useDebounced(q, 300);
   const nav = useNavigate();
   const box = useRef<HTMLDivElement>(null);
   const listId = useId();
   useEffect(() => {
     if (!dq.trim()) return setHits([]);
-    let live = true;
-    api.get<SearchHit[]>('/market/stocks/search', { q: dq }).then((h) => live && setHits(kinds ? h.filter((x) => kinds.includes(x.kind)) : h)).catch(() => live && setHits([]));
-    return () => {
-      live = false;
-    };
+    // Server-side search; the previous request is aborted as soon as the query changes.
+    const ctl = new AbortController();
+    api
+      .get<SearchHit[]>('/market/stocks/search', { q: dq }, { signal: ctl.signal })
+      .then((h) => !ctl.signal.aborted && setHits(kinds ? h.filter((x) => kinds.includes(x.kind)) : h))
+      .catch(() => !ctl.signal.aborted && setHits([]));
+    return () => ctl.abort();
   }, [dq, kinds?.join()]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const h = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false);

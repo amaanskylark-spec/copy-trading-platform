@@ -62,6 +62,9 @@ export interface AccountPnlDto {
   quoteAsOf: string | null;
   computedAt: string | null;
   groupIds: string[];
+  /** Part of `realized` / `charges` that belongs to today (IST); '0.00' when today is outside the range. Lets clients apply live updates in place. */
+  realizedToday: string;
+  chargesToday: string;
 }
 
 export interface GroupPnlDto {
@@ -74,6 +77,8 @@ export interface GroupPnlDto {
   net: string;
   openPositions: number;
   status: ValuationStatus;
+  realizedToday: string;
+  chargesToday: string;
 }
 
 export interface PnlTotalsDto {
@@ -90,7 +95,7 @@ export interface PnlTotalsDto {
 
 export interface PnlSummaryDto {
   mode: 'PAPER';
-  range: { key: PnlRange; from: string; to: string };
+  range: { key: PnlRange; from: string; to: string; todayIncluded: boolean };
   scope: { kind: 'all' | 'account' | 'group'; id: string | null };
   totals: PnlTotalsDto;
   /** True when the market-data worker (the valuation engine) is not running — figures are the last checkpoint. */

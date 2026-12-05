@@ -30,7 +30,7 @@ const NAV: NavItem[] = [
   { to: '/positions', label: 'Positions', icon: <path d="M3 15h14v2H3v-2Zm1-2V9h3v4H4Zm4.5 0V5h3v8h-3Zm4.5 0v-6h3v6h-3Z" /> },
   { to: '/risk', label: 'Risk Management', icon: <path d="M10 2 3 5v5c0 4.2 3 7.3 7 8 4-.7 7-3.8 7-8V5l-7-3Z" /> },
   { to: '/settings', label: 'Settings', icon: <path d="M8.6 2h2.8l.4 2.2 1.6.9 2.1-.8 1.4 2.4-1.7 1.5v1.6l1.7 1.5-1.4 2.4-2.1-.8-1.6.9-.4 2.2H8.6l-.4-2.2-1.6-.9-2.1.8-1.4-2.4 1.7-1.5V8.2L3.1 6.7l1.4-2.4 2.1.8 1.6-.9L8.6 2ZM10 7.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5Z" /> },
-  { to: '/alerts', label: 'Alerts & audit', section: 'System', icon: <path d="M10 2a5 5 0 0 0-5 5v3l-2 3h14l-2-3V7a5 5 0 0 0-5-5Zm-2 14a2 2 0 1 0 4 0H8Z" /> },
+  // { to: '/alerts', label: 'Alerts & audit', section: 'System', icon: <path d="M10 2a5 5 0 0 0-5 5v3l-2 3h14l-2-3V7a5 5 0 0 0-5-5Zm-2 14a2 2 0 1 0 4 0H8Z" /> },
   { to: '/simulator', label: 'Paper simulator', icon: <path d="M7 3h6v2l-1 1v3l4 7a1 1 0 0 1-.9 1.5H4.9A1 1 0 0 1 4 16l4-7V6L7 5V3Z" /> },
 ];
 

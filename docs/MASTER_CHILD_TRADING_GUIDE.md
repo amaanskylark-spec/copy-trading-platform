@@ -316,7 +316,7 @@ How the child quantity is calculated (`packages/shared/src/quantity.ts`):
 
 ### 4.6 Removing an account
 
-**Settings → Delete account… → Confirm delete.** This is a **soft delete**: the stored credentials and sessions are wiped, and the order and copy history is kept. The server refuses with **`ACCOUNT_IN_USE`** if the account is the master of a configuration or is selected in an active configuration. Pause or change those configurations first.
+**Settings → Delete account… → Confirm delete.** This is a **soft delete**: the stored credentials and sessions are wiped, and the order and copy history is kept. The server refuses with **`ACCOUNT_IN_USE`** if the account is the master of any (not deleted) configuration, and with **`PAUSE_REQUIRED`** if it is a child selected in an active configuration. The error names the blocking configurations and links to them. A configuration's master cannot be changed, so to delete a master account: open each listed configuration → **Pause** (if active) → **Delete configuration → Delete…**, then delete the account. To delete a child, pausing the listed configurations is enough.
 
 ### 4.7 Example setup
 

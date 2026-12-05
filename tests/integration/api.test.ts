@@ -339,3 +339,22 @@ describe('live trading safeguards', () => {
     expect(res.body.error.code).toBe('NO_ELIGIBLE_RECIPIENTS');
   });
 });
+
+describe('account delete guards', () => {
+  it('refuses to delete a master and names the blocking configuration; succeeds once that configuration is deleted', async () => {
+    const c = await register(api.agent, 'acct-del');
+    const { master } = await world(c, 1);
+    const cfg = await createConfig(c, master.id, { name: 'Main desk' });
+
+    const refused = await c.del(`/accounts/${master.id}`);
+    expect(refused.status).toBe(409);
+    expect(refused.body.error.code).toBe('ACCOUNT_IN_USE');
+    expect(refused.body.error.message).toContain('“Main desk”');
+    expect(refused.body.error.message).not.toMatch(/re-point/i); // changing a configuration's master is not supported
+    expect(refused.body.error.details.configurations).toEqual([{ id: cfg.id, name: 'Main desk', enabled: false }]);
+
+    expect((await c.del(`/copy-configurations/${cfg.id}`)).status).toBe(200);
+    expect((await c.del(`/accounts/${master.id}`)).status).toBe(200);
+    expect((await c.get('/accounts')).body.data.some((a: { id: string }) => a.id === master.id)).toBe(false);
+  });
+});

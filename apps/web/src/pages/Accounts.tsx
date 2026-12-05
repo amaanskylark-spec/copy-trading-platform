@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api, type ApiError } from '../lib/api';
 import { useAction, useResource } from '../lib/hooks';
 import type { Account, BrokerAuthInfo } from '../lib/types';
@@ -341,8 +342,43 @@ function AccountSettingsModal({ account, onClose, onSaved }: { account: Account 
         )}
         {confirmDelete && <Callout tone="danger">Deleting wipes stored credentials and sessions. Order and copy history is kept. The server refuses if the account is the master of a configuration or selected in an active one.</Callout>}
         <ErrorBanner error={save.error ?? del.error} />
+        {!save.error && <DeleteBlockers error={del.error} onNavigate={onClose} />}
       </div>
     </Modal>
+  );
+}
+
+/** Lists the configurations that block an account delete, with links to them (from the 409 details). */
+function DeleteBlockers({ error, onNavigate }: { error: ApiError | null; onNavigate: () => void }) {
+  if (!error || (error.code !== 'ACCOUNT_IN_USE' && error.code !== 'PAUSE_REQUIRED')) return null;
+  const configs = (error.details as { configurations?: { id: string; name: string; enabled: boolean }[] } | undefined)?.configurations ?? [];
+  if (!configs.length) return null;
+  const master = error.code === 'ACCOUNT_IN_USE';
+  return (
+    <Callout tone="info" title={master ? 'To delete this master account' : 'To delete this account'}>
+      <ol className="ml-4 list-decimal space-y-1 text-sm">
+        {master ? (
+          <>
+            <li>Open the configuration below. If it is active, <b>Pause</b> it (pausing never exits positions or cancels orders).</li>
+            <li>Scroll to <b>Delete configuration</b> → <b>Delete…</b>. Its events, tasks, orders and audit history are kept.</li>
+            <li>Come back here and delete the account.</li>
+          </>
+        ) : (
+          <>
+            <li>Open the configuration below and <b>Pause</b> it.</li>
+            <li>Come back here and delete the account. It is then removed from that configuration's selection.</li>
+          </>
+        )}
+      </ol>
+      <div className="mt-2 flex flex-wrap gap-2">
+        {configs.map((c) => (
+          <Link key={c.id} to={`/configurations/${c.id}`} onClick={onNavigate} className="rounded-md border border-sky-500/40 px-2 py-1 text-xs text-sky-200 hover:bg-sky-500/10">
+            {c.name} <span className="text-slate-400">· {c.enabled ? 'active' : 'paused'}</span> →
+          </Link>
+        ))}
+      </div>
+      {master && <p className="mt-2 text-xs text-slate-400">A configuration’s master account cannot be changed. To keep copying with a different master, create a new configuration for it.</p>}
+    </Callout>
   );
 }
 

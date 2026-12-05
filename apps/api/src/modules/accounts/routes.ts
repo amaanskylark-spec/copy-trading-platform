@@ -234,10 +234,20 @@ export function accountRoutes(deps: ApiDeps) {
     ah(async (req, res) => {
       const userId = uid(req);
       const a = await owned(userId, req.params.id);
-      const usedAsMaster = await db.copyConfiguration.count({ where: { masterAccountId: a.id, deletedAt: null } });
-      if (usedAsMaster) throw new HttpError(409, 'ACCOUNT_IN_USE', 'This account is the master of a copy configuration. Delete or re-point that configuration first.');
-      const liveSel = await db.copyConfigurationAccount.count({ where: { childAccountId: a.id, configuration: { enabled: true, deletedAt: null } } });
-      if (liveSel) throw new HttpError(409, 'PAUSE_REQUIRED', 'This account is selected in an active configuration. Pause it first.');
+      const asMaster = await db.copyConfiguration.findMany({ where: { userId, masterAccountId: a.id, deletedAt: null }, select: { id: true, name: true, enabled: true }, orderBy: { createdAt: 'asc' } });
+      if (asMaster.length) {
+        const names = asMaster.map((c) => `“${c.name}”`).join(', ');
+        throw new HttpError(
+          409,
+          'ACCOUNT_IN_USE',
+          `This account is the master of ${asMaster.length === 1 ? 'the copy configuration' : `${asMaster.length} copy configurations`} ${names}. A configuration's master cannot be changed — pause and delete ${asMaster.length === 1 ? 'that configuration' : 'those configurations'} first, then delete the account.`,
+          { configurations: asMaster },
+        );
+      }
+      const liveSel = await db.copyConfiguration.findMany({ where: { userId, enabled: true, deletedAt: null, accounts: { some: { childAccountId: a.id } } }, select: { id: true, name: true, enabled: true }, orderBy: { createdAt: 'asc' } });
+      if (liveSel.length) {
+        throw new HttpError(409, 'PAUSE_REQUIRED', `This account is selected in an active configuration (${liveSel.map((c) => `“${c.name}”`).join(', ')}). Pause it first.`, { configurations: liveSel });
+      }
       await db.$transaction([
         db.brokerSession.deleteMany({ where: { accountId: a.id } }),
         db.copyGroupMember.deleteMany({ where: { childAccountId: a.id } }),

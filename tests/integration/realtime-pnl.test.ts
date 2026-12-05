@@ -16,7 +16,8 @@ import { canJoinPnlRoom } from '../../apps/api/src/realtime/pnl-rooms';
 import { PnlLiveCache } from '../../apps/api/src/modules/paper-pnl/live-cache';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const OPEN: MarketStatus = { ...marketStatus(), phase: 'OPEN', isOpen: true } as MarketStatus;
+// A simulated open session is *today's* session — otherwise on weekends/holidays sessionDate is the last trading day and fresh quotes read as STALE.
+const OPEN: MarketStatus = (() => { const s = marketStatus(); return { ...s, phase: 'OPEN', isOpen: true, sessionDate: s.istDate } as MarketStatus; })();
 
 const STOCKS = [
   { token: '2885', symbol: 'RELIANCE', name: 'Reliance Industries Ltd.' },

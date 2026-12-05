@@ -75,6 +75,8 @@ export class ApiError extends Error {
 }
 
 export function toApiError(e: unknown): ApiError {
+  // Already normalised (api.* helpers throw ApiError; useAction normalises again) — keep code & details.
+  if (e instanceof ApiError) return e;
   const ax = e as AxiosError<ApiErrorBody>;
   if (ax?.code === 'ERR_CANCELED') return new ApiError(0, 'CANCELED', 'Request cancelled');
   if (ax?.isAxiosError) {

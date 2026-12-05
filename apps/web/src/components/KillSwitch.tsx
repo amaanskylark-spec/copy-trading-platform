@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { createPortal } from 'react-dom'; // 1. Portal import karein
 import { api } from '../lib/api';
 import { useAction } from '../lib/hooks';
 import { Button, Callout, ErrorBanner, Field, Input, Modal, useToast } from './ui';
@@ -10,17 +11,17 @@ interface Props {
   compact?: boolean;
 }
 
-/**
- * Global kill switch. Activation is immediate (no password — stopping must never be slow).
- * Release requires the account password. The UI only reflects state confirmed by the server.
- */
 export function KillSwitchButton({ active, reason, onChanged, compact }: Props) {
   const [open, setOpen] = useState(false);
   const [why, setWhy] = useState('');
   const [password, setPassword] = useState('');
   const toast = useToast();
+  
   const act = useAction(async () => {
-    const r = await api.post<{ killSwitchActive: boolean; pausedConfigurations: number }>('/trading/kill-switch', active ? { active: false, password } : { active: true, reason: why || undefined });
+    const r = await api.post<{ killSwitchActive: boolean; pausedConfigurations: number }>(
+      '/trading/kill-switch', 
+      active ? { active: false, password } : { active: true, reason: why || undefined }
+    );
     return r;
   });
 
@@ -34,6 +35,48 @@ export function KillSwitchButton({ active, reason, onChanged, compact }: Props) 
     onChanged();
   };
 
+  // Modal Content Logic
+  const modalContent = (
+    <Modal
+      open={open}
+      onClose={() => setOpen(false)}
+      danger={!active}
+      size="sm"
+      title={active ? 'Release kill switch' : 'Activate kill switch'}
+      footer={
+        <>
+          <Button variant="ghost" onClick={() => setOpen(false)}>
+            Cancel
+          </Button>
+          <Button variant={active ? 'primary' : 'danger'} loading={act.pending} onClick={submit} disabled={active && !password}>
+            {active ? 'Release' : 'Stop all copying now'}
+          </Button>
+        </>
+      }
+    >
+      {active ? (
+        <div className="space-y-3">
+          {reason && <p className="text-sm text-slate-400">Activated: {reason}</p>}
+          <Callout tone="info">Releasing does <b>not</b> resume copying. Every configuration stays paused until you review its recipients and activate it again.</Callout>
+          <Field label="Your account password">
+            <Input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && password && submit()} />
+          </Field>
+        </div>
+      ) : (
+        <div className="space-y-3 text-sm text-slate-300">
+          <p>This immediately stops all new copy orders for every configuration and pauses them.</p>
+          <Callout tone="warn" title="It does not close anything">
+            Open child orders are <b>not cancelled</b> and positions are <b>not squared off</b>. While the kill switch is on, master order modifications and cancellations are <b>not propagated</b> to child orders.
+          </Callout>
+          <Field label="Reason (optional)">
+            <Input value={why} maxLength={200} onChange={(e) => setWhy(e.target.value)} placeholder="e.g. unexpected fills" />
+          </Field>
+        </div>
+      )}
+      <ErrorBanner error={act.error} className="mt-3" />
+    </Modal>
+  );
+
   return (
     <>
       {active ? (
@@ -46,45 +89,9 @@ export function KillSwitchButton({ active, reason, onChanged, compact }: Props) 
           Kill switch
         </Button>
       )}
-
-      <Modal
-        open={open}
-        onClose={() => setOpen(false)}
-        danger={!active}
-        size="sm"
-        title={active ? 'Release kill switch' : 'Activate kill switch'}
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setOpen(false)}>
-              Cancel
-            </Button>
-            <Button variant={active ? 'primary' : 'danger'} loading={act.pending} onClick={submit} disabled={active && !password}>
-              {active ? 'Release' : 'Stop all copying now'}
-            </Button>
-          </>
-        }
-      >
-        {active ? (
-          <div className="space-y-3">
-            {reason && <p className="text-sm text-slate-400">Activated: {reason}</p>}
-            <Callout tone="info">Releasing does <b>not</b> resume copying. Every configuration stays paused until you review its recipients and activate it again.</Callout>
-            <Field label="Your account password">
-              <Input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && password && submit()} />
-            </Field>
-          </div>
-        ) : (
-          <div className="space-y-3 text-sm text-slate-300">
-            <p>This immediately stops all new copy orders for every configuration and pauses them.</p>
-            <Callout tone="warn" title="It does not close anything">
-              Open child orders are <b>not cancelled</b> and positions are <b>not squared off</b>. While the kill switch is on, master order modifications and cancellations are <b>not propagated</b> to child orders — manage those directly at the broker.
-            </Callout>
-            <Field label="Reason (optional)">
-              <Input value={why} maxLength={200} onChange={(e) => setWhy(e.target.value)} placeholder="e.g. unexpected fills" />
-            </Field>
-          </div>
-        )}
-        <ErrorBanner error={act.error} className="mt-3" />
-      </Modal>
+      
+      {/* 2. Modal ko Portal ke zariye render karein taaki stacking context fix ho jaye */}
+      {typeof document !== 'undefined' && open && createPortal(modalContent, document.body)}
     </>
   );
 }

@@ -66,7 +66,7 @@ export function Layout() {
   return (
     <div className="flex min-h-full">
       {/* Sidebar */}
-      <aside className={cx('fixed inset-y-0 left-0 z-40 w-60 transform border-r border-ink-700 bg-ink-900 transition-transform lg:static lg:translate-x-0', navOpen ? 'translate-x-0' : '-translate-x-full')}>
+      <aside className={cx('fixed inset-y-0 left-0 z-40 w-60 transform border-r border-ink-700 bg-ink-900 transition-transform lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 -translate-x-full')}>
         <div className="flex h-14 items-center gap-2 border-b border-ink-700 px-4">
           <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-500">
             <svg viewBox="0 0 32 32" className="h-5 w-5"><path d="M7 21l6-7 4 4 7-8" stroke="#07090d" strokeWidth="3.2" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>

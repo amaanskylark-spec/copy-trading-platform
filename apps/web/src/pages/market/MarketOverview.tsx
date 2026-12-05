@@ -40,7 +40,7 @@ export function MarketOverviewPage() {
       <ErrorBanner error={indices.error} className="mb-3" />
       <FeedBanner feed={meta?.feed} status={meta?.market} className="mb-4" />
 
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-8">
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-4">
         {liveItems.map((i) => (
           <IndexCard key={i.key} item={i} status={meta?.market} active={i.key === selected} onClick={() => setSelected(i.key)} />
         ))}
